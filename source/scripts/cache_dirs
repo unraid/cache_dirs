@@ -140,7 +140,7 @@ usage() {
   echo "       $program_name -l off  = turn off logging to $run_log and $lost_cache_log and $csv_log"
   echo " -m NN    =   minimum seconds to wait between directory scans (default=1)"
   echo " -M NN    =   maximum seconds to wait between directory scans (default=10)"
-  echo " -U NN    =   set ulimit to NN to limit memory used by script (default=50000 kilobytes), '-U 0' sets no ulimit at all"
+  echo " -U NN    =   set ulimit to NN to limit memory used by script (default=50000), '-U 0' sets no ulimit at all)"
   echo " -F       =   do NOT run in background, run in Foreground and print statistics as it loops and scans"
   echo " -v       =   when used with -F, verbose statistics are printed as directories are scanned"
   echo " -s       =   shorter-log - print count of directories scanned to syslog instead of their names"
@@ -572,25 +572,54 @@ sysctl vm.vfs_cache_pressure=$cache_pressure >/dev/null 2>&1
 
 # use function like this: result=$(fnc_time_since_last_disk_access)
 fnc_time_since_last_disk_access() {
-  # check if array is mounted by checking for disk1 directory
-  if [ -d /mnt/disk1 ] ; then
-    # UnRaid >= 6.1.2 (I think)
-    mdcmd_cmd=/usr/local/sbin/mdcmd
+  local newest_io_time=0
+  local now=$(date +%s)
+  local state_file="/tmp/cache_dirs_disk_io_times"
 
-    # rdevLastIO will be non-zero if a disk is spinning, it will be the timestamp of last IO (in seconds since epoch)
-    last=$($mdcmd_cmd status | grep -a rdevLastIO | grep -v '=0')
-    lastAccess="$(echo $last | awk '{t=systime(); gsub("rdevLastIO..=",""); for(i = 1; i <= NF; i++) a[++y]=$i}END{c=asort(a); if (NF > 0) print t-a[NF]; else print 9998; }')"
-    if (( lastAccess > 9999)) ; then
-      echo "9999"
+  # Initialize file if it doesn't exist
+  [ ! -f "$state_file" ] && > "$state_file"
+
+  > "$state_file.tmp"
+
+  for dev in /sys/block/sd*; do
+    devname=$(basename "$dev")
+    statfile="$dev/stat"
+    [ ! -f "$statfile" ] && continue
+
+    # Read current read/write sector counters
+    read -r reads _ _ _ writes _ _ _ < "$statfile"
+    io_sum=$((reads + writes))
+
+    # Load previous values
+    prev_line=$(grep "^$devname " "$state_file")
+    prev_io=$(echo "$prev_line" | awk '{print $2}')
+    prev_time=$(echo "$prev_line" | awk '{print $3}')
+
+    # If counters changed, update timestamp
+    if [ "$io_sum" != "$prev_io" ]; then
+      echo "$devname $io_sum $now" >> "$state_file.tmp"
+      newest_io_time=$now
     else
-      echo "$lastAccess"
+      echo "$devname $prev_io $prev_time" >> "$state_file.tmp"
+      if [ "$prev_time" -gt "$newest_io_time" ]; then
+        newest_io_time=$prev_time
+      fi
     fi
-    # Code to log all disk ages
-    # ages=$(echo $last | awk '{ t=systime(); for(i = 1; i <= NF; i++){ match($i, /rdevLastIO.([0-9]+)/, capgroups); gsub("rdevLastIO..=","", $i);  print capgroups[1] "=" t-$i } }') #print "diskage" i "=" t-$i
-    # log "Ages: $ages"
+  done
+
+  # Replace the state file with updated data
+  mv "$state_file.tmp" "$state_file"
+
+  # Calculate and return time since last disk access
+  if [ "$newest_io_time" -eq 0 ]; then
+    echo 9998
   else
-    # Array is not started
-    echo "9997"
+    local delta=$((now - newest_io_time))
+    if [ "$delta" -gt 9999 ]; then
+      echo 9999
+    else
+      echo "$delta"
+    fi
   fi
 }
 
