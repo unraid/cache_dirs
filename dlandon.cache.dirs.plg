@@ -1,34 +1,81 @@
 <?xml version="1.0" standalone="yes"?>
 <!DOCTYPE PLUGIN [
 <!ENTITY name		"dynamix.cache.dirs">
-<!ENTITY author		"Limetech">
-<!ENTITY version	"2025.03.06">
+<!ENTITY author		"dlandon">
+<!ENTITY version	"2026.12.21">
 <!ENTITY launch		"Settings/FolderCachingSettings">
-<!ENTITY gitURL		"https://raw.githubusercontent.com/unraid/cache_dirs/master">
-<!ENTITY pluginURL	"&gitURL;/dlandon.cache.dirs.plg">
+<!ENTITY gitURL		"https://raw.githubusercontent.com/&author;/cache_dirs/master">
+<!ENTITY pluginURL	"&gitURL;/&author;.cache.dirs.plg">
 <!ENTITY source		"/boot/config/plugins/&name;/&name;">
-<!ENTITY MD5		"7f94a6577309b3010bae3ba6cf65a409">
+<!ENTITY supportURL	"https://forums.unraid.net/topic/4351-cache_dirs-an-attempt-to-keep-directory-entries-in-ram-to-prevent-disk-spin-up/">
+<!ENTITY MD5		"2620f0ac6f06b165e8ddf00e04e3e97e">
 ]>
+
 <PLUGIN	name="&name;"
 		author="&author;"
 		version="&version;"
 		launch="&launch;"
 		pluginURL="&pluginURL;"
-		min="6.12.0"
-		support="http://forums.unraid.net/index.php?topic=36543.0">
+		support="&supportURL;"
+		min="6.12.0">
 
 <CHANGES>
 ##&name;
 ###&version;
+- Fix: Prevent pressing Enter in Settings input fields from inadvertently restoring defaults.
+- Change: The Support URL has been changed to the cache_dirs post in the Unraid Forums rather that the Dynamix - V6 Plugins post.
+
+###2026.12.18
+- Add: Units (KiB) to memory limit help text.
+- Add: Separate Array Folders to Cache and Pools to Cache settings.
+- Add: Cache eligible folders on selected pools, including newly created folders.
+- Add: Identify previously selected unavailable pools and allow their removal from the configuration.
+- Fix: Restore capitalization of pool names in the selection list and summary.
+- Change: Limit optional User Share scanning to selected array folders.
+- Change: Update cache_dirs to version 2.3.4.
+
+###2026.12.09
+- Fix: Pass saved settings directly to Cache Dirs as arguments, including on the first startup after a plugin upgrade.
+- Fix: Check folder selections on array disks and pools without eval, while preserving wildcard matching.
+- Fix: Handle share names with spaces during directory scans and file counts.
+- Fix: Prevent the Unraid progress indicator from staying active after enabling Cache Dirs in Settings.
+- Fix: Limit the Other field to supported scan options. Custom scan commands and find expressions remain available from the command line.
+
+###2026.11.21
+- Fix: Detect array disk activity using kernel I/O counters, including on Unraid versions that no longer report `rdevLastIO`.
+- Fix: Treat missing I/O samples as unknown so adaptive scanning does not assume the disks are idle.
+- Fix: Preserve scan failure status and prevent incomplete scans from increasing the adaptive scan depth.
+- Fix: Wait the configured maximum interval before retrying an incomplete scan at minimum or fixed depth.
+
+###2026.11.03
+- Fix: Validate the plugin bundle before changing installed files.
+- Fix: Report bundle extraction failures and abort installation.
+- Fix: Improve old bundle cleanup to preserve the exact current installation bundle.
+- Fix: Report startup and shutdown failures, and prevent installation, removal, or restart from continuing after a failed stop.
+- Fix: Replace 'at' scheduling with direct startup event execution.
+- Fix: Create the plugin errors directory when needed and report legacy plugin migration failures.
+- Fix: Remove stray text outside the installation scripts and correct a changelog date.
+
+###2026.08.11
+- Fix: Refactor UI to simplify the settings and update all Help.
+- Fix: Cut down on excessive cache_dirs script logging. 
+- Fix: Fixed depth causes the cache_dirs script to fail to start. 
+- Fix: Folders to cache setting did not show more than a few of the selected shares.
+- Fix: Minimum scan depth UI option not being applied.
+- Add: Status of cache_dirs and list of cached folders displayed on the right of the UI.
+- Add: Styles for a responsve design.
+- Add: Modernize code.
+
+###2025.03.06
 - Add: Change to Unraid repository.
 
 ###2025.01.28
 - Fix: Change some variables to constants that shouldn't be variables.
 - Fix: Code changes for reliability and robustness.
-- Fix: Logging issue in the cache_dirs script that deliniated a share name with spaces incorrectly.
+- Fix: Logging issue in the cache_dirs script that delininated a share name with spaces incorrectly.
 
 ###2024.04.26
-- Rem: Remove exclude shares option
+- Rem: Remove exclude shares option from the UI.  It is still implemented in the cache_dirs script.
 
 ###2023.02.19
 - PHP 8.2 corrections
@@ -97,7 +144,7 @@
 
 ###2015.12.13
 - changed .txz file naming to support consistent package upgrading
-- updated rc.cache_dirs script (start | stop | restart)
+- updated rc.cachedirs script (start | stop | restart)
 - moved to cache_dirs script maintained by Alex R. Berg
 
 ###2015.12.11
@@ -154,17 +201,18 @@
 ###2014.11.28
 - initial release for unRAID v6
 </CHANGES>
-  <!--
+
+<!--
 Copyright 2023, Bergware International
-Copyright 2024-2025, Dan Landon
-Dynamix Folder Caching - Store names in memory to avoid disk spin-ups. Makes use of cache_dirs script written by Joe L. and updated by Alex R. Berg
+Copyright 2024-2026, Dan Landon
+Dynamix Folder Caching - Store directory names in memory to avoid disk spin-ups. Makes use of cache_dirs script written by Joe L. and updated by Alex R. Berg.
 -->
 
 <!--
 Get the plugin bundle.
 -->
 <FILE Name="/boot/config/plugins/&name;/&name;-&version;.tgz">
-<URL>"&gitURL;/&name;-&version;.tgz"</URL>
+<URL>https://raw.githubusercontent.com/&author;/cache_dirs/de6368fa2d24dfed381aa48d6373c8c7cdf6bc15/&name;-&version;.tgz</URL>
 <MD5>&MD5;</MD5>
 </FILE>
 
@@ -173,11 +221,39 @@ The 'pre-install' script.
 -->
 <FILE Run="/bin/bash">
 <INLINE>
+
+#
+# Validate the bundle before changing the installed plugin.
+#
+if ! tar -tf "/boot/config/plugins/&name;/&name;-&version;.tgz" >/dev/null 2>&amp;1; then
+	echo "ERROR: &name; bundle is missing or invalid. Installation aborted."
+	exit 1
+fi
+
+#
+# Stop cachedirs
+#
+echo "Stopping cache_dirs..."
+if [ -x "/usr/local/emhttp/plugins/&name;/scripts/rc.cachedirs" ]; then
+	if ! "/usr/local/emhttp/plugins/&name;/scripts/rc.cachedirs" stop; then
+		echo "ERROR: Unable to stop cache_dirs. Installation aborted."
+		exit 1
+	fi
+fi
+
+#
 # Remove emhttp files so we can re-install.
+#
 rm -rf /usr/local/emhttp/plugins/&name;/* 2>/dev/null
 
+#
 # Remove old 'bundle' files.
-rm -f $(ls /boot/config/plugins/&name;/*.tgz 2>/dev/null | grep -v '&version;')
+#
+for bundle in /boot/config/plugins/&name;/*.tgz; do
+	if [[ -f "$bundle" &amp;&amp; "$bundle" != "/boot/config/plugins/&name;/&name;-&version;.tgz" ]]; then
+		rm -f -- "$bundle"
+	fi
+done
 </INLINE>
 </FILE>
 
@@ -186,45 +262,13 @@ Install the plugin bundle.
 -->
 <FILE Run="/bin/bash">
 <INLINE>
-# Create plugin directory
-mkdir /boot/config/plugins/&name; 2>/dev/null
-
+#
 # Install the 'bundle'.
-tar -xf /boot/config/plugins/&name;/&name;-&version;.tgz -C /usr/local/emhttp/plugins 2>/dev/null
-</INLINE>
-</FILE>
-
-<FILE Name="/boot/config/plugins/&name;/&name;.cfg">
-<INLINE>
-<![CDATA[
-service="0"
-cachePressure=""
-suspend=""
-shares=""
-include=""
-adaptive="1"
-minDepth=""
-depth=""
-diskIdleTimer=""
-scanTimeoutIdle=""
-scanTimeoutBusy=""
-scanTimeoutStable=""
-minimum=""
-maximum=""
-mulithreaded=""
-ulimit=""
-log="off"
-other=""
-options=""
-]]>
-</INLINE>
-</FILE>
-
-<!-- WORKAROUND -->
-<FILE Name="/tmp/start_service" Mode="0770">
-<INLINE>
-#!/bin/bash
-/usr/local/emhttp/plugins/&name;/scripts/rc.cachedirs start
+#
+if ! tar -xf "/boot/config/plugins/&name;/&name;-&version;.tgz" -C /usr/local/emhttp/plugins; then
+	echo "ERROR: Unable to extract &name; bundle. Installation aborted."
+	exit 1
+fi
 </INLINE>
 </FILE>
 
@@ -236,7 +280,9 @@ if [[ ! -e $cfg ]]; then
   cfg=/usr/local/emhttp/plugins/&name;/default.cfg
 fi
 
-# get unRAID key
+#
+# get Udraid key
+#
 getkey(){
   local mdcmd=/proc/mdstat
   if [[ -e $mdcmd ]]; then
@@ -245,23 +291,38 @@ getkey(){
   fi
 }
 
+#
 # Start service
-enable=$(grep -Po '^service="\K[^"]+' $cfg)
-conf=/etc/cache_dirs.conf
-if [[ $enable -eq 1 ]]; then
-  if [[ ! -e $conf ]]; then
-    grep -Po '^options="\K.*' $cfg|sed -n 'G;s:"\n$::;p' &gt;$conf
-  fi
-  if [[ $(getkey mdState) == STARTED ]]; then
-    at -M -f /tmp/start_service now 2>/dev/null
-  fi
-fi
-rm -f /tmp/start_service
+#
+enable=$(sed -n 's/^service="\([^"]*\)"$/\1/p' "$cfg")
+conf="/etc/cache_dirs.conf"
 
+if [[ "$enable" == "1" ]]; then
+	if [[ $(getkey mdState) == "STARTED" ]]; then
+		echo "Starting cache_dirs..."
+		if ! /bin/bash "/usr/local/emhttp/plugins/&name;/event/disks_mounted"; then
+			echo "ERROR: &name; startup event failed."
+			exit 1
+		fi
+	fi
+else
+	rm -f "$conf"
+fi
+
+#
 # Move the old dynamix.cache.dirs.plg to plugin errors so it doesn't get installed again
+#
 old_plugin="/boot/config/plugins/dynamix.cache.dirs.plg"
-if [[ -e $old_plugin ]]; then
-	mv $old_plugin /boot/config/plugins-error/dynamix.cache.dirs.plg
+if [[ -e "$old_plugin" ]]; then
+	if mkdir -p "/boot/config/plugins-error"; then
+		if ! mv -- "$old_plugin" "/boot/config/plugins-error/dynamix.cache.dirs.plg"; then
+			echo "ERROR: Unable to move the legacy cache_dirs plugin."
+			exit 1
+		fi
+	else
+		echo "ERROR: Unable to create /boot/config/plugins-error."
+		exit 1
+	fi
 fi
 
 echo ""
@@ -269,8 +330,7 @@ echo "-----------------------------------------------------------"
 echo " Plugin &name; is installed."
 echo " This plugin requires Dynamix webGui to operate"
 echo " Copyright 2023, Bergware International"
-echo " Copyright 2024-2025, Dan Landon"
-echo " Copyright 2025, Lime Technology"
+echo " Copyright 2024-2026, Dan Landon"
 echo " Version: &version;"
 echo "-----------------------------------------------------------"
 echo " The included cache_dirs script is a third party script"
@@ -283,13 +343,30 @@ echo ""
 <!-- REMOVE SCRIPT -->
 <FILE Run="/bin/bash" Method="remove">
 <INLINE>
+#
 # Stop service
-/usr/local/emhttp/plugins/&name;/scripts/rc.cachedirs stop
+#
+echo "Stopping cache_dirs..."
+if [ -x "/usr/local/emhttp/plugins/&name;/scripts/rc.cachedirs" ]; then
+	if ! "/usr/local/emhttp/plugins/&name;/scripts/rc.cachedirs" stop; then
+		echo "ERROR: Unable to stop cache_dirs. Removal aborted."
+		exit 1
+	fi
+fi
 
+#
 # Remove all plugin files from emhttp.
+#
 rm -rf /usr/local/emhttp/plugins/&name; 2>/dev/null
 
+#
+# Remove the config file
+#
+rm -f /etc/cache_dirs.conf
+
+#
 # Remove the cache_dirs 'bundle' so it will be downloaded if re-installed.
+#
 rm -rf /boot/config/plugins/&name;/&name;-&version;.tgz
 </INLINE>
 </FILE>
