@@ -1,49 +1,68 @@
 #!/bin/bash
 #
-plugin=dynamix.cache.dirs
-script=cache_dirs
-execute=/usr/local/emhttp/plugins/$plugin/scripts/$script
-options=/etc/$script.conf
-run=/tmp/$script.run
+# Start and stop folder caching with the settings saved on the flash drive.
+#
+plugin=/usr/local/emhttp/plugins/dynamix.cache.dirs
+execute=$plugin/scripts/cache_dirs
+helper=$plugin/include/cachedirs.php
+default=$plugin/default.cfg
+saved=/boot/config/plugins/dynamix.cache.dirs/dynamix.cache.dirs.cfg
+status=/var/run/cache_dirs.status
+
+log() {
+	logger -t cache_dirs -- "$1"
+	echo "$1"
+}
+
+# Matches only the scanner we start, with -z as first option, not someone reading the script
+running() {
+	pgrep -f "^[^ ]*bash $execute -z( |\$)" >/dev/null
+}
+
+enabled() {
+	local cfg=$default
+	[[ -f $saved ]] && cfg=$saved
+	grep -q '^service="1"' "$cfg"
+}
 
 start_cache_dirs() {
-	if [[ -z $(pgrep -f $execute) ]]; then
-		# Ensure folder names are properly quoted
-		echo "$execute $(cat $options) 2>/dev/null" > $run
-		source $run
-		rm -f $run
-		echo "$script started"
-		echo "cache_dirs service $(basename "$0"): Started: '$execute $(cat $options) 2>/dev/null'" | logger "-tcache_dirs"
-	else
-		echo "$script already running!"
+	local error args=()
+	enabled || return 0
+	if running; then
+		log "cache_dirs already running!"
+		return 0
+	fi
+	# A scanner we did not start, such as the one of the version before an update
+	"$execute" -q &>/dev/null
+	if ! error=$(php "$helper" args 2>&1 >/dev/null); then
+		log "cache_dirs not started. $error"
+		echo "error=\"${error//\"/\'}\"" >$status
+		return 1
+	fi
+	mapfile -d '' -t args < <(php "$helper" args)
+	# The scanner stays behind: it must not keep our output or the lock below open
+	if ! error=$("$execute" "${args[@]}" 2>&1 >/dev/null </dev/null 9>&- | head -n 1; exit "${PIPESTATUS[0]}"); then
+		log "cache_dirs not started. $error"
+		echo "error=\"${error//\"/\'}\"" >$status
+		return 1
 	fi
 }
 
 stop_cache_dirs() {
-	if [[ -n $(pgrep -f $execute) ]]; then
-		$execute -q &>/dev/null
-		timer=5
-		until [[ -z $(pgrep -f $execute) || $timer -eq 0 ]]; do
-			timer=$((timer-1))
-			sleep 1
-		done
-		if [[ -z $(pgrep -f $execute) ]]; then
-			echo "cache_dirs service $(basename "$0"): Stopped" | logger "-tcache_dirs"
-		else
-			echo "$script process still running" | logger "-tcache_dirs"
-		fi
-	else
-		# Always execute because cache_dirs uses subprocesses and lock-file, and it may need to clean up
-		$execute -q &>/dev/null
-		echo "$script not running!"
-	fi
+	local tries
+	# Always execute because cache_dirs uses subprocesses and lock-file, and it may need to clean up
+	for tries in {1..10}; do
+		"$execute" -q &>/dev/null
+		running || return 0
+		sleep 1
+	done
+	log "cache_dirs is still running"
+	return 1
 }
 
-restart_cache_dirs() {
-	stop_cache_dirs
-	sleep 1
-	start_cache_dirs
-}
+# One at a time, so a stop never misses a cache_dirs that is just starting
+exec 9>/var/lock/rc.cachedirs.lock
+flock -w 60 9
 
 case "$1" in
 	'start')
@@ -53,7 +72,8 @@ case "$1" in
 		stop_cache_dirs ;;
 
 	'restart')
-		restart_cache_dirs ;;
+		stop_cache_dirs && start_cache_dirs ;;
 *)
 	echo "Usage: $(basename "$0") start|stop|restart"
+	exit 1
 esac

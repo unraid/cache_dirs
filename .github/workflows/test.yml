@@ -1,0 +1,26 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint
+        run: |
+          shellcheck -S error source/scripts/* source/event/* tests/run.sh
+          php -d short_open_tag=1 -l source/FolderCachingSettings.page
+      - name: Options
+        run: php tests/options.php
+      - name: Scanner
+        run: |
+          sudo apt-get install -y -qq xfsprogs btrfs-progs >/dev/null
+          sudo CACHE_DIRS_TEST_MACHINE=1 tests/run.sh
