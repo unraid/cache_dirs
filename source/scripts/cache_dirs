@@ -607,7 +607,7 @@ keep_cached() {
       was_cached=1 missing=0
       (( SECONDS - last_miss > forget_misses )) && misses=0
       if (( hits >= 2 && depth < max_depth )) ; then
-        if (( deepest < max_depth && SECONDS - deepest_since >= retry_after )) ; then
+        if (( deepest < max_depth && SECONDS - deepest_since >= retry_after )) && ! is_asleep ; then
           deepest=$max_depth
           retried=$SECONDS
         fi
