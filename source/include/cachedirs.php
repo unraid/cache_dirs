@@ -188,9 +188,9 @@ function cachedirs_args(array $cfg): array {
 	return array_merge($args, $other);
 }
 
-/* Some Unraid versions save a double quote as \", others save it as is. */
+/* Some Unraid versions save a double quote as \", others save it as is. In that case it is not escaped. */
 function cachedirs_unescape(array $cfg): array {
-	return preg_replace('/\\\\(["\\\\])/', '$1', $cfg);
+	return array_map(fn($value) => preg_match('/(?<!\\\\)(\\\\\\\\)*"/', $value) ? $value : preg_replace('/\\\\(["\\\\])/', '$1', $value), $cfg);
 }
 
 function cachedirs_config(): array {

@@ -64,6 +64,8 @@ check('flags', true, count(array_intersect(['-S','-u','-T'], cachedirs_args(['su
 check('documented -a example', true, has(cachedirs_args(['other'=>"-a '-noleaf -name \"*Old\" -prune -o -print' -e \"My Folder\""]), '-a', '-noleaf -name "*Old" -prune -o -print', '-e', 'My Folder'));
 check('no shell expansion', true, has(cachedirs_args(['other'=>'-e $(reboot)']), '-e', '$(reboot)') || problem(['other'=>'-e $(reboot)']) !== '');
 check('attached value', true, has(cachedirs_args(['other'=>'-Z20 -u']), '-Z20', '-u'));
+foreach (['as is'=>'other="-e "My \"Old\" Movies""', 'escaped'=>'other="-e \"My \\\\\"Old\\\\\" Movies\""'] as $how => $line)
+	check("escaped quotes saved $how", ['-e', 'My "Old" Movies'], array_slice(cachedirs_args(cachedirs_unescape(parse_ini_string($line, false, INI_SCANNER_RAW))), -2));
 foreach (['as is'=>'other="-e "My Movies""', 'escaped'=>'other="-e \\"My Movies\\""'] as $how => $line)
 	check("double quotes saved $how", ['-e', 'My Movies'], array_slice(cachedirs_args(cachedirs_unescape(parse_ini_string($line, false, INI_SCANNER_RAW))), -2));
 foreach (['-q', '-F', '-uq', '-L', '-C x', 'stray', '-e', "-a '-noleaf", '--help'] as $other) check("rejects $other", true, problem(['other'=>$other]) !== '');

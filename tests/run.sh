@@ -256,6 +256,17 @@ check "a failed folder list is reported" within 10 logged "cannot list the folde
 check "and not taken for complete" state disk1 complete 0
 check "other disks go on" within 10 cached disk2
 $rc stop
+# One folder cannot be read, the others are listed
+printf '#!/bin/bash\n/usr/bin/find "$@"\n[[ "$*" != "/mnt/disk1 -mindepth"* ]]\n' >"$work/find"
+settings service=1 log=on adaptive=0 maximum=1
+PATH="$work:$PATH" $rc start
+check "an unreadable top level folder does not stop the others" within 10 cached disk1
+check "but it is logged" logged "cannot read all folders on /mnt/disk1"
+$rc stop
+settings service=1 log=on minimum=0 maximum=0
+$rc start
+check "no pause at all becomes a second" within 10 cached disk1
+$rc stop
 settings service=1 log=on adaptive=0 maximum=1 scanTimeoutIdle=1
 find_with 'sleep 5; exec /usr/bin/find "$@"'
 spundown 1
