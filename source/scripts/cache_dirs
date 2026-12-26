@@ -57,7 +57,8 @@ How deep:
  -d NN    =   never go deeper than this, 0 is unlimited (default)
  -D NN    =   always scan this many levels, 0 is unlimited
  -W NN    =   when other programs keep reading from a disk, wait this many seconds before adding a level (default=60)
- -t NN    =   seconds until deeper levels are tried again after they did not stay in memory (default=86400)
+ -t NN    =   most seconds until deeper levels are tried again after they did not stay in memory (default=86400)
+              The first time it is an hour, then twice as long each time
 
 How often and how long:
  -m NN    =   seconds between scans while reading folders into memory (default=1)
@@ -509,7 +510,7 @@ scan() {
 # Shown on the settings page. usage: write_state cached|reading|slow|waiting|paused
 write_state() {
   printf '%s="%s"\n' mount "$mount" state "$1" depth "$depth" folders "${#folders[@]}" entries "$entries" complete "$complete" \
-    milliseconds "$milliseconds" scanned "$scanned" > "$state.new" && mv -f "$state.new" "$state.ini"
+    problem "${problem//[\"$'\n']/ }" milliseconds "$milliseconds" scanned "$scanned" > "$state.new" && mv -f "$state.new" "$state.ini"
   # Log what changed, not every scan
   if [[ "$1" != cached || "$1 $depth" != "$logged" || "$problem" != "$logged_problem" ]] ; then
     case "$1" in
@@ -548,7 +549,14 @@ remove_levels() {
     [ -z "$total" ] || (( entries_at[level] <= total * 8 / 10 )) || continue
     lower=$level
   done
-  log "$mount: $depth levels do not stay in memory, going back to $lower"
+  # The reason may be gone soon, for example when many files were copied. If not, try less often.
+  if (( retry_after == 0 || SECONDS - deepest_since > 2 * retry_deeper )) ; then
+    retry_after=3600
+  else
+    retry_after=$(( retry_after * 2 ))
+  fi
+  (( retry_after > retry_deeper )) && retry_after=$retry_deeper
+  log "$mount: $depth levels do not stay in memory, going back to $lower for $retry_after s"
   set_depth "$lower"
   deepest=$depth
   deepest_since=$SECONDS
@@ -563,7 +571,7 @@ keep_cached() {
   entries=0 complete=0 milliseconds=0 scanned=0 problem="" logged="" logged_problem="" last_miss=0
   missing=0 disk_in_use=1
   deepest=$max_depth
-  deepest_since=0
+  deepest_since=0 retry_after=0
   set_depth "$min_depth"
   local limit
 
@@ -597,7 +605,7 @@ keep_cached() {
       was_cached=1 missing=0
       (( SECONDS - last_miss > forget_misses )) && misses=0
       if (( hits >= 2 && depth < max_depth )) ; then
-        (( SECONDS - deepest_since >= retry_deeper )) && deepest=$max_depth
+        (( SECONDS - deepest_since >= retry_after )) && deepest=$max_depth
         if (( depth < deepest && (! disk_in_use || SECONDS - depth_since >= busy_wait) )) && ! is_asleep ; then
           write_state cached
           add_level

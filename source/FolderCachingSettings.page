@@ -54,8 +54,11 @@ function cachedirs_number_input($cfg, $name, $default) {
 function cachedirs_scan_text($scan) {
 	$states = ['cached'=>_('in memory'), 'reading'=>_('reading from disk'), 'slow'=>_('not finished, taking more time'), 'waiting'=>_('incomplete, waiting until the disk is awake'), 'paused'=>_('paused for the mover')];
 	$levels = $scan['depth'] == 9999 ? _('all levels') : sprintf(_('%s levels'), $scan['depth']);
-	$color  = $scan['state'] == 'cached' ? 'green-text' : 'orange-text';
+	/* A complete scan with a problem had to skip something, see the log. */
+	$skipped = $scan['complete'] && ($scan['problem'] ?? '') != '';
+	$color  = $scan['state'] == 'cached' && !$skipped ? 'green-text' : 'orange-text';
 	$text   = htmlspecialchars(basename($scan['mount'])).': <span class="'.$color.'">'.($states[$scan['state']] ?? '').'</span>, ';
+	if ($skipped) $text .= '<span class="orange-text">'._('some could not be read').'</span> ('.htmlspecialchars($scan['problem']).'), ';
 	return $text.sprintf(_('%s folders, %s, %s files and folders, last scan took %s seconds'), $scan['folders'], $levels, number_format((int)$scan['entries']), number_format($scan['milliseconds'] / 1000, 2));
 }
 
@@ -199,7 +202,7 @@ _(Use Adaptive depth)_:
   </select>
 
 :cachedirs_adaptive_depth_plug:
-> **Adaptive** starts at the minimum depth and adds one level at a time, for each disk separately, as long as everything stays in memory. If it does not, it goes back to fewer levels and tries again a day later.
+> **Adaptive** starts at the minimum depth and adds one level at a time, for each disk separately, as long as everything stays in memory. If it does not, it goes back to fewer levels and tries again after an hour. If that fails too, it waits twice as long each time, up to a day.
 >
 > **Fixed** always scans to the maximum depth.
 :end

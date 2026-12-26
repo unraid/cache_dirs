@@ -200,6 +200,12 @@ check "goes back to a depth that stays in memory" within 40 logged "disk2: 4 lev
 sleep 5
 check "and keeps that" cached disk2
 check "without trying again soon" state disk2 depth 3
+check "but in an hour" logged "going back to 3 for 3600 s"
+$rc stop
+settings service=1 log=on minDepth=2 maximum=1 "other=-t 3"
+PATH="$work:$PATH" $rc start
+gave_up() { (( $(grep -c "disk2: 4 levels do not stay in memory" /var/log/cache_dirs.log) >= $1 )); }
+check "tries deeper levels again when it is time" within 60 gave_up 2
 $rc stop
 
 echo "== selection and options"
@@ -262,6 +268,7 @@ settings service=1 log=on adaptive=0 maximum=1
 PATH="$work:$PATH" $rc start
 check "an unreadable top level folder does not stop the others" within 10 cached disk1
 check "but it is logged" logged "cannot read all folders on /mnt/disk1"
+check "and shown on the settings page" state disk1 problem "cannot read all folders on /mnt/disk1"
 $rc stop
 settings service=1 log=on minimum=0 maximum=0
 $rc start
