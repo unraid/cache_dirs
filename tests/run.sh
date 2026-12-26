@@ -207,6 +207,19 @@ PATH="$work:$PATH" $rc start
 gave_up() { (( $(grep -c "disk2: 4 levels do not stay in memory" /var/log/cache_dirs.log) >= $1 )); }
 check "tries deeper levels again when it is time" within 60 gave_up 2
 $rc stop
+# Everything fits at first, then nothing below 2 levels
+settings service=1 log=on minDepth=2 maximum=1
+find_with 'exec /usr/bin/find "$@"'
+PATH="$work:$PATH" $rc start
+check "gets all levels into memory" within 40 state disk2 depth 9999
+mv "$work/find" "$work/find.old"
+find_with "[[ \"\$*\" == */mnt/disk2/* && \"\$*\" =~ -maxdepth\\ ([0-9]+) ]] && ((BASH_REMATCH[1] > 2)) && $read_disk2
+exec /usr/bin/find \"\$@\""
+check "goes back several times" within 60 logged "disk2: .*going back to 2 for"
+steps() { grep "disk2: .*going back" /var/log/cache_dirs.log; }
+check "in more than one step" [ "$(steps | wc -l)" -gt 1 ]
+check "which count as one" [ "$(steps | grep -vc "for 3600 s")" = 0 ]
+$rc stop
 
 echo "== selection and options"
 settings service=1 log=on adaptive=0 "include=My Movies,we[ir]d *" maximum=1

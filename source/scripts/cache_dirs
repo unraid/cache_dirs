@@ -107,6 +107,8 @@ timeout_cached=30
 cache_pressure=10
 ulimit_mem=50000
 
+# Seconds until deeper levels are tried again for the first time
+first_retry=3600
 # Scans in a row, or within an hour, that may find something missing before we give up on a depth
 max_misses=3
 forget_misses=3600
@@ -549,11 +551,11 @@ remove_levels() {
     [ -z "$total" ] || (( entries_at[level] <= total * 8 / 10 )) || continue
     lower=$level
   done
-  # The reason may be gone soon, for example when many files were copied. If not, try less often.
-  if (( retry_after == 0 || SECONDS - deepest_since > 2 * retry_deeper )) ; then
-    retry_after=3600
-  else
-    retry_after=$(( retry_after * 2 ))
+  # The reason may be gone soon, for example when many files were copied, so try again after
+  # an hour. Double that only when a retry fails soon, not for each step back.
+  if [ -n "$retried" ] ; then
+    (( retry_after = SECONDS - retried > first_retry ? first_retry : retry_after * 2 ))
+    retried=""
   fi
   (( retry_after > retry_deeper )) && retry_after=$retry_deeper
   log "$mount: $depth levels do not stay in memory, going back to $lower for $retry_after s"
@@ -571,7 +573,7 @@ keep_cached() {
   entries=0 complete=0 milliseconds=0 scanned=0 problem="" logged="" logged_problem="" last_miss=0
   missing=0 disk_in_use=1
   deepest=$max_depth
-  deepest_since=0 retry_after=0
+  deepest_since=0 retry_after=$first_retry retried=""
   set_depth "$min_depth"
   local limit
 
@@ -605,7 +607,10 @@ keep_cached() {
       was_cached=1 missing=0
       (( SECONDS - last_miss > forget_misses )) && misses=0
       if (( hits >= 2 && depth < max_depth )) ; then
-        (( SECONDS - deepest_since >= retry_after )) && deepest=$max_depth
+        if (( deepest < max_depth && SECONDS - deepest_since >= retry_after )) ; then
+          deepest=$max_depth
+          retried=$SECONDS
+        fi
         if (( depth < deepest && (! disk_in_use || SECONDS - depth_since >= busy_wait) )) && ! is_asleep ; then
           write_state cached
           add_level
