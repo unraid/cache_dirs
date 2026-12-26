@@ -316,7 +316,9 @@ done
 (( ${#find_args[@]} )) || find_args=(-true)
 # find knows from the folder what is a file, and does not look at its inode unless asked to.
 # But a folder listing needs the inodes, so test something that is only found there.
-find_args=(-ignore_readdir_race -nowarn -links 0 , "(" "${find_args[@]}" ")")
+# No inode has 0 links, so -prune never runs. It is there because find 4.9 (Unraid 6.12)
+# otherwise swaps both sides of the comma, and then prints nothing.
+find_args=(-ignore_readdir_race -nowarn -links 0 -prune , "(" "${find_args[@]}" ")")
 # find reports a bad expression just like an unreadable folder, so rule that out first
 message=$(find / -maxdepth 0 "${find_args[@]}" 2>&1 >/dev/null) || fail "-a is not valid: ${message:-$args}"
 
