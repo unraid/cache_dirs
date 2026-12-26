@@ -346,8 +346,10 @@ matches() {
   return 1
 }
 
+# usage: find_folders seconds mount...
 # Fill folders with the names of the top level folders to cache on the given mounts:
 #   all folders, or those matching -i when given, less those matching -e
+# Returns 124 when it took too long, or the status of find when the list is not complete.
 find_folders() {
   local name
   local -A seen=()
@@ -358,14 +360,14 @@ find_folders() {
     (( ${#include_array[@]} )) && ! matches "$name" "${include_array[@]}" && continue
     matches "$name" "${exclude_array[@]}" && continue
     folders+=("$name")
-  done < <(find "$@" -mindepth 1 -maxdepth 1 -type d -printf '%f\0' 2>/dev/null | sort -z)
+  done < <(set -o pipefail ; timeout "$1" find "${@:2}" -mindepth 1 -maxdepth 1 -type d -printf '%f\0' 2>/dev/null | sort -z)
   wait $! # so that its reads are counted as ours
 }
 
 if [ $action = "count" ] ; then
   load_mounts
   (( ${#mounts[@]} )) || { echo "No mounted disks to cache" ; exit 0 ; }
-  find_folders "${mounts[@]}"
+  find_folders "$timeout_reading" "${mounts[@]}"
   for folder in "${folders[@]}"; do
     paths=()
     for mount in "${mounts[@]}"; do paths+=("$mount/$folder"); done
@@ -439,24 +441,29 @@ is_mover_running() {
 #   read_kib      what it read from disk
 #   disk_in_use   1 if some other program read from the disk meanwhile
 scan() {
-  local before after own_before status started folder message paths=()
+  local before after own_before status started left folder message paths=()
   (( one_at_a_time )) && flock 8
   started=${EPOCHREALTIME/[.,]/}
   count_disk_reads ; before=$disk_reads
   count_own_reads ; own_before=$own_reads
 
+  # Each time, there may be a new share
   if [ "$mount" = "/mnt/user" ] ; then
-    find_folders "${mounts[@]}"
+    find_folders "$1" "${mounts[@]}"
   else
-    find_folders "$mount" # each time, there may be a new share
+    find_folders "$1" "$mount"
   fi
+  status=$?
+  problem=""
+  (( status )) && problem="cannot list the folders on $mount, status $status"
+  left=$(( $1 - (${EPOCHREALTIME/[.,]/} - started) / 1000000 ))
   for folder in "${folders[@]}"; do
     [ -d "$mount/$folder" ] && paths+=("$mount/$folder")
   done
-  status=0 entries=0
+  entries=0
   : > "$state.error"
-  if (( ${#paths[@]} )) ; then
-    timeout "$1" find "${paths[@]}" -maxdepth "$depth" "${find_args[@]}" 2> "$state.error" | wc -l > "$state.count"
+  if (( status == 0 && ${#paths[@]} )) ; then
+    timeout $(( left > 0 ? left : 1 )) find "${paths[@]}" -maxdepth "$depth" "${find_args[@]}" 2> "$state.error" | wc -l > "$state.count"
     status=${PIPESTATUS[0]}
     read -r entries < "$state.count"
     entries=${entries:-0}
@@ -468,10 +475,9 @@ scan() {
   (( one_at_a_time )) && flock -u 8
 
   complete=$(( status == 0 )) timed_out=$(( status == 124 ))
-  problem=""
   if (( status == 124 )) ; then
     problem="stopped after $1 seconds"
-  elif (( status != 0 )) ; then
+  elif (( status != 0 )) && [ -z "$problem" ] ; then
     message=$(tail -n 1 "$state.error")
     problem="find ended with status $status: $message"
     # find reports 1 when it had to skip something, for example a damaged folder. The rest
@@ -491,7 +497,7 @@ scan() {
   fi
 }
 
-# Shown on the settings page. usage: write_state cached|reading|waiting|paused
+# Shown on the settings page. usage: write_state cached|reading|slow|waiting|paused
 write_state() {
   printf '%s="%s"\n' mount "$mount" state "$1" depth "$depth" folders "${#folders[@]}" entries "$entries" complete "$complete" \
     milliseconds "$milliseconds" scanned "$scanned" > "$state.new" && mv -f "$state.new" "$state.ini"
@@ -499,6 +505,7 @@ write_state() {
   if [[ "$1" != cached || "$1 $depth" != "$logged" || "$problem" != "$logged_problem" ]] ; then
     case "$1" in
       cached )  log "$mount: $entries files and folders in memory, $depth levels, took $milliseconds ms${problem:+, $problem}" ;;
+      slow )    log "$mount: nothing missing in the first $entries files and folders, $depth levels${problem:+, $problem}" ;;
       reading ) log "$mount: read $read_kib KiB from disk, $entries files and folders, $depth levels, took $milliseconds ms${problem:+, $problem}, next in $pause s" ;;
       * )       [ "$1" = "${logged% *}" ] || log "$mount: $1" ;;
     esac
@@ -597,7 +604,7 @@ keep_cached() {
       # That tells nothing about the rest, so keep what we know about it.
       needed=$(( limit * 2 < longest_scan ? limit * 2 : longest_scan ))
       pause=$(( milliseconds / 1000 > max_pause ? milliseconds / 1000 : max_pause ))
-      write_state cached
+      write_state slow
     else
       missing=1
       # Reading a level for the first time is no miss, and neither is getting further than before
@@ -652,7 +659,7 @@ keep_user_shares_cached() {
     scanned=$(date +%s)
     (( timed_out && needed * 2 <= longest_scan )) && needed=$(( needed * 2 ))
     pause=$(( milliseconds / 1000 > max_pause ? milliseconds / 1000 : max_pause ))
-    if (( complete )) ; then write_state cached ; else write_state reading ; fi
+    if (( complete )) ; then write_state cached ; elif (( timed_out )) ; then write_state slow ; else write_state reading ; fi
   done
 }
 
@@ -663,7 +670,7 @@ rm -rf "$state_dir"
 rm -f "$status_file"
 mkdir -p "$state_dir"
 
-find_folders "${mounts[@]}"
+find_folders "$timeout_reading" "${mounts[@]}"
 if [ $short_log = "yes" ] ; then
   folder_names="${#folders[@]} folders"
 else

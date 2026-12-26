@@ -73,10 +73,15 @@ function cachedirs_folders(array $mounts): array {
 	return array_values($folders);
 }
 
-/* The saved selection. It is separated by commas, so those in a name are encoded. */
+/* The saved selection is separated by commas, so those in a name are encoded. */
+function cachedirs_encode(string $name): string {
+	return strtr($name, ['%'=>'%25', ','=>'%2C']);
+}
+
+/* Any other percent sign is from a version that did not encode names. */
 function cachedirs_selected(array $cfg): array {
 	$names = array_filter(array_map('trim', explode(',', $cfg['include'] ?? '')), 'strlen');
-	return array_values(str_replace('%2C', ',', $names));
+	return array_map(fn($name) => strtr($name, ['%25'=>'%', '%2C'=>',']), array_values($names));
 }
 
 /* Match a folder name literally where cache_dirs expects a pattern. */
@@ -95,10 +100,13 @@ function cachedirs_split(string $text): array {
 			if ($word !== null) $words[] = $word;
 			$word = null;
 		} elseif ($char === "'" || $char === '"') {
-			$end = strpos($text, $char, $i + 1);
-			if ($end === false) throw new InvalidArgumentException("User defined options: missing closing $char");
-			$word .= substr($text, $i + 1, $end - $i - 1);
-			$i = $end;
+			for ($i++; $i < $length && $text[$i] !== $char; $i++) {
+				/* Between double quotes a backslash escapes only a double quote or a backslash. */
+				if ($char === '"' && $text[$i] === '\\' && in_array($text[$i + 1] ?? '', ['"', '\\'])) $i++;
+				$word .= $text[$i];
+			}
+			if ($i >= $length) throw new InvalidArgumentException("User defined options: missing closing $char");
+			$word ??= '';
 		} else {
 			if ($char === '\\' && $i + 1 < $length) $char = $text[++$i];
 			$word .= $char;

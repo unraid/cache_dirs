@@ -54,6 +54,10 @@ $args = cachedirs_args(['include'=>'My Movies,a[b]*(c)', 'depth'=>'07', 'minDept
 check('folder with space', true, has($args, '-i', 'My Movies'));
 check('folder with special characters', true, has($args, '-i', 'a\[b\]\*\(c\)'));
 check('folder with comma', true, has(cachedirs_args(['include'=>'Movies%2C HD,Music']), '-i', 'Movies, HD', '-i', 'Music'));
+foreach (['A,B', 'A%2CB', '100% Movies', 'A%252CB'] as $name) check("folder $name survives saving", [$name, 'Music'], cachedirs_selected(['include'=>cachedirs_encode($name).',Music']));
+check('percent sign saved by an old version', ['100% Movies'], cachedirs_selected(['include'=>'100% Movies']));
+check('escaped quotes', ['-e', 'My "Old" \\ Movies\\x', '-e', 'a\\"b'], cachedirs_split('-e "My \\"Old\\" \\\\ Movies\\x" -e \'a\\"b\''));
+check('empty argument', ['-a', ''], cachedirs_split('-a ""'));
 check('leading zero', true, has($args, '-d', '7'));
 check('maximum not below minimum', true, has(cachedirs_args(['minimum'=>'20']), '-m', '20', '-M', '20'));
 check('flags', true, count(array_intersect(['-S','-u','-T'], cachedirs_args(['suspend'=>'-S','shares'=>'-u','mulithreaded'=>'-T']))) === 3);

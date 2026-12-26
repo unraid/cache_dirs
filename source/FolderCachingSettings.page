@@ -44,14 +44,15 @@ $status = @parse_ini_file('/var/run/cache_dirs.status', false, INI_SCANNER_RAW) 
 $scans  = array_filter(array_map(fn($file) => @parse_ini_file($file, false, INI_SCANNER_RAW), glob('/var/run/cache_dirs/*.ini') ?: []));
 usort($scans, fn($a, $b) => strnatcmp($a['mount'], $b['mount']));
 
-function cachedirs_number_input($cfg, $name, $default, $min, $max) {
+/* Accept whatever cache_dirs accepts, a saved value must not keep the form from being submitted. */
+function cachedirs_number_input($cfg, $name, $default) {
 	$value = trim($cfg[$name] ?? '');
 	if (!ctype_digit($value)) $value = '';
-	return "<input type=\"number\" name=\"$name\" class=\"narrow\" min=\"$min\" max=\"$max\" value=\"$value\" placeholder=\"$default\">";
+	return "<input type=\"number\" name=\"$name\" class=\"narrow\" min=\"0\" max=\"999999999\" value=\"$value\" placeholder=\"$default\">";
 }
 
 function cachedirs_scan_text($scan) {
-	$states = ['cached'=>_('in memory'), 'reading'=>_('reading from disk'), 'waiting'=>_('incomplete, waiting until the disk is awake'), 'paused'=>_('paused for the mover')];
+	$states = ['cached'=>_('in memory'), 'reading'=>_('reading from disk'), 'slow'=>_('not finished, taking more time'), 'waiting'=>_('incomplete, waiting until the disk is awake'), 'paused'=>_('paused for the mover')];
 	$levels = $scan['depth'] == 9999 ? _('all levels') : sprintf(_('%s levels'), $scan['depth']);
 	$color  = $scan['state'] == 'cached' ? 'green-text' : 'orange-text';
 	$text   = htmlspecialchars(basename($scan['mount'])).': <span class="'.$color.'">'.($states[$scan['state']] ?? '').'</span>, ';
@@ -68,7 +69,9 @@ function cachedirs_status_text($cfg, $status, $scans) {
 ?>
 
 <script>
-function prepareCache(form) {
+function prepareCache(form, submitter) {
+	/* Default discards what was entered. */
+	if (submitter && submitter.name == '#default') return true;
 	/* An empty list stands for all folders. */
 	let include = [];
 	if ($('#folderMode').val() == 'selected') {
@@ -93,7 +96,7 @@ $(function() {
 });
 </script>
 
-<form markdown="1" name="cache_settings" method="POST" action="/update.php" target="progressFrame" onsubmit="return prepareCache(this)">
+<form markdown="1" name="cache_settings" method="POST" action="/update.php" target="progressFrame" onsubmit="return prepareCache(this, event.submitter)">
 <input type="hidden" name="#file" value="<?=CACHE_DIRS_CFG_FILE;?>">
 <input type="hidden" name="#command" value="<?=CACHE_DIRS_RC;?>">
 <input type="hidden" name="#arg[1]" value="restart">
@@ -132,7 +135,7 @@ _(Folder caching function)_:
 :end
 
 _(Cache pressure of directories on system)_:
-: <?=cachedirs_number_input($cfg, 'cachePressure', '10', 0, 1000)?><span class="orange-text">_(Important - check HELP if disks spin up)_</span>
+: <?=cachedirs_number_input($cfg, 'cachePressure', '10')?><span class="orange-text">_(Important - check HELP if disks spin up)_</span>
 
 :cachedirs_pressure_plug:
 > How eagerly Linux forgets file and folder information when it needs memory (default 10, Linux itself uses 100). If the log often reports reading from disk, try 1. If the system runs out of memory, use a higher value.
@@ -179,7 +182,7 @@ _(Included folders)_:
   </select>
   <span id="folderList"><select id="s1" style="display:none" multiple>
   <?foreach ($folders as $folder):?>
-    <option value="<?=htmlspecialchars(str_replace(',', '%2C', $folder))?>"<?=!$selected || in_array($folder, $selected) ? ' selected' : ''?>><?=htmlspecialchars($folder)?><?=in_array($folder, $found) ? '' : ' ('._('not on a scanned disk').')'?></option>
+    <option value="<?=htmlspecialchars(cachedirs_encode($folder))?>"<?=!$selected || in_array($folder, $selected) ? ' selected' : ''?>><?=htmlspecialchars($folder)?><?=in_array($folder, $found) ? '' : ' ('._('not on a scanned disk').')'?></option>
   <?endforeach;?>
   </select></span></span>
 
@@ -202,56 +205,56 @@ _(Use Adaptive depth)_:
 :end
 
 _(Minimum level depth)_ (_(for adaptive depth)_):
-: <?=cachedirs_number_input($cfg, 'minDepth', '4', 1, 99)?>
+: <?=cachedirs_number_input($cfg, 'minDepth', '4')?>
 
 :cachedirs_min_level_plug:
 > Sets the minimum folder level for the adaptive scan (user-share > child folder > grand child is two levels). Default is 4.
 :end
 
 _(Maximum level depth)_:
-: <?=cachedirs_number_input($cfg, 'depth', _('unlimited'), 0, 9999)?>
+: <?=cachedirs_number_input($cfg, 'depth', _('unlimited'))?>
 
 :cachedirs_max_level_plug:
 > Sets the maximum folder levels for the scan (parent > child folder > grand child). Leave empty or set to 0 for unlimited.
 :end
 
 _(Wait for a disk in use)_ (_(sec)_):
-: <?=cachedirs_number_input($cfg, 'diskIdleTimer', '60', 1, 9999)?>
+: <?=cachedirs_number_input($cfg, 'diskIdleTimer', '60')?>
 
 :cachedirs_idle_timer_plug:
 > While other programs keep reading from a disk, adaptive depth waits this long before it adds a level. If the disk is not in use it adds a level right away. Default is 60.
 :end
 
 _(Timeout while reading folders into memory)_ (_(sec)_):
-: <?=cachedirs_number_input($cfg, 'scanTimeoutIdle', '150', 1, 9999)?>
+: <?=cachedirs_number_input($cfg, 'scanTimeoutIdle', '150')?>
 
 :cachedirs_timeout_scan_plug:
-> How long one scan of a disk may take while its folders are read into memory. A scan that was stopped continues where it left off, so a large disk just needs several scans. This timeout is always used if the depth is fixed. Default is 150.
+> How long one scan of a disk may take while its folders are read into memory. A scan that was stopped starts over, but what it already read is in memory, so the next one normally gets further. If it only ran out of time without reading from disk, the next one gets more time. This timeout is always used if the depth is fixed. Default is 150.
 :end
 
 _(Timeout for the first scan and while disks are in use)_ (_(sec)_):
-: <?=cachedirs_number_input($cfg, 'scanTimeoutBusy', '30', 1, 9999)?>
+: <?=cachedirs_number_input($cfg, 'scanTimeoutBusy', '30')?>
 
 :cachedirs_timeout_initial_plug:
 > The same for the first scan after the start, and while other programs are reading from the disk. Default is 30.
 :end
 
 _(Timeout when all folders are in memory)_ (_(sec)_):
-: <?=cachedirs_number_input($cfg, 'scanTimeoutStable', '30', 1, 9999)?>
+: <?=cachedirs_number_input($cfg, 'scanTimeoutStable', '30')?>
 
 :cachedirs_timeout_cached_plug:
 > How long one scan may take once the folders have been in memory. Lower it to put less load on the disks when Linux forgot them, increase it if you have very many files. Default is 30.
 :end
 
 _(Interval while reading folders into memory)_ (_(sec)_):
-: <?=cachedirs_number_input($cfg, 'minimum', '1', 1, 999)?>
+: <?=cachedirs_number_input($cfg, 'minimum', '1')?>
 
 :cachedirs_min_interval_plug:
 > Time between scans while folders are being read into memory. Default is 1.
 :end
 
 _(Interval when all folders are in memory)_ (_(sec)_):
-: <?=cachedirs_number_input($cfg, 'maximum', '10', 1, 999)?>
+: <?=cachedirs_number_input($cfg, 'maximum', '10')?>
 
 :cachedirs_max_interval_plug:
 > Time between scans when everything is in memory. A longer interval needs less processor time, but Linux is more likely to forget the folders in between. Default is 10.
@@ -268,7 +271,7 @@ _(Run scan of each disk in a separate thread)_:
 :end
 
 _(Memory available to the cache_dirs script (KiB))_:
-: <?=cachedirs_number_input($cfg, 'ulimit', '50000', 0, 9999999)?>
+: <?=cachedirs_number_input($cfg, 'ulimit', '50000')?>
 
 :cachedirs_limit_memory_plug:
 > Limits the memory in KiB each cache_dirs process may use (default 50000). This does not limit the directory cache itself, that is kept by Linux. Increase it if the log reports failed scans, 0 sets no limit.
@@ -306,7 +309,7 @@ _(or see)_ <u><a href="https://forums.unraid.net/topic/4351-cache_dirs-an-attemp
 > To leave out a top level folder use -e, as in <span class="strong orange-text">-e "My Folder"</span>
 :end
 
-<input type="submit" name="#default" value="_(Default)_">
+<input type="submit" formnovalidate name="#default" value="_(Default)_">
 : <span><input type="submit" name="#apply" value="_(Apply)_"><input type="button" value="_(Done)_" onclick="done()"></span>
 
 </form>

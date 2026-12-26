@@ -26,7 +26,7 @@ enabled() {
 }
 
 start_cache_dirs() {
-	local error args=()
+	local error list args=()
 	enabled || return 0
 	if running; then
 		log "cache_dirs already running!"
@@ -34,12 +34,15 @@ start_cache_dirs() {
 	fi
 	# A scanner we did not start, such as the one of the version before an update
 	"$execute" -q &>/dev/null
-	if ! error=$(php "$helper" args 2>&1 >/dev/null); then
+	list=$(mktemp /var/run/cache_dirs_args.XXXXXX) || return 1
+	if ! error=$(php "$helper" args 2>&1 >"$list"); then
+		rm -f "$list"
 		log "cache_dirs not started. $error"
 		echo "error=\"${error//\"/\'}\"" >$status
 		return 1
 	fi
-	mapfile -d '' -t args < <(php "$helper" args)
+	mapfile -d '' -t args <"$list"
+	rm -f "$list"
 	# The scanner stays behind: it must not keep our output or the lock below open
 	if ! error=$("$execute" "${args[@]}" 2>&1 >/dev/null </dev/null 9>&- | head -n 1; exit "${PIPESTATUS[0]}"); then
 		log "cache_dirs not started. $error"

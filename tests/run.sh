@@ -184,7 +184,7 @@ find_with "[[ \"\$*\" == */mnt/disk2/* ]] && mkdir $work/once 2>/dev/null && $re
 sleep 60"
 settings service=1 log=on adaptive=0 maximum=1 scanTimeoutIdle=1
 PATH="$work:$PATH" $rc start
-check "an incomplete scan without reads" within 20 logged "disk2: .*in memory.*stopped after"
+check "an incomplete scan without reads" within 20 logged "disk2: nothing missing.*stopped after"
 spundown 1
 check "does not make it forget what is missing" within 20 state disk2 state waiting
 $rc stop
@@ -248,6 +248,13 @@ find_with '/usr/bin/find "$@"; echo "find: Structure needs cleaning" >&2; exit 1
 PATH="$work:$PATH" $rc start
 check "an unreadable folder does not fail the scan" within 10 cached disk1
 check "but is logged" logged "Structure needs cleaning"
+$rc stop
+printf '#!/bin/bash\n[[ "$*" == "/mnt/disk1 -mindepth"* ]] && exit 1\nexec /usr/bin/find "$@"\n' >"$work/find"
+settings service=1 log=on adaptive=0 maximum=1
+PATH="$work:$PATH" $rc start
+check "a failed folder list is reported" within 10 logged "cannot list the folders on /mnt/disk1"
+check "and not taken for complete" state disk1 complete 0
+check "other disks go on" within 10 cached disk2
 $rc stop
 settings service=1 log=on adaptive=0 maximum=1 scanTimeoutIdle=1
 find_with 'sleep 5; exec /usr/bin/find "$@"'
