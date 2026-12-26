@@ -631,19 +631,19 @@ keep_user_shares_cached() {
   state="$state_dir/user"
   folders=()
   entries=0 complete=0 milliseconds=0 scanned=0 problem="" logged="" logged_problem="" pause=$max_pause needed=$timeout_reading
-  local disk key value ready
+  local disk key value ready known
   while [ -f "$lockfile" ]; do
     sleep "$pause"
     is_mover_running && continue
     depth=$max_depth ready=1
     for disk in "${mounts[@]}"; do
-      value=""
+      known=0
       while IFS='=' read -r key value; do
         value=${value//\"/}
-        [ "$key" = state ] && [ "$value" != cached ] && ready=0
+        [ "$key" = state ] && [ "$value" = cached ] && known=1
         [ "$key" = depth ] && (( value < depth )) && depth=$value
       done 2>/dev/null < "$state_dir/${disk##*/}.ini"
-      [ -n "$value" ] || ready=0
+      (( known )) || ready=0
     done
     (( ready )) || continue
     scan "$needed"

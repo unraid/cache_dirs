@@ -22,7 +22,7 @@ failed=0
 loops=()
 
 check() {
-	if "${@:2}"; then echo "ok   $1"; else echo "FAIL $1"; failed=1; fi
+	if "${@:2}"; then echo "ok   $1"; else echo "FAIL $1"; failed=1; grep -H . /var/run/cache_dirs/*.ini | sed "s/^/       /"; tail -n 12 /var/log/cache_dirs.log | sed "s/^/       /"; fi
 }
 not() { ! "$@"; }
 # usage: state disk key value
@@ -192,7 +192,7 @@ spundown 0
 
 echo "== not enough memory"
 # Whatever is deeper than 3 levels has to be read again each time
-find_with "[[ \"\$*\" =~ -maxdepth\\ ([0-9]+) ]] && ((BASH_REMATCH[1] > 3)) && $read_disk2
+find_with "[[ \"\$*\" == */mnt/disk2/* && \"\$*\" =~ -maxdepth\\ ([0-9]+) ]] && ((BASH_REMATCH[1] > 3)) && $read_disk2
 exec /usr/bin/find \"\$@\""
 settings service=1 log=on minDepth=2 maximum=1
 PATH="$work:$PATH" $rc start
