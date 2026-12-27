@@ -67,8 +67,9 @@ stop_scanner() {
 
 # One at a time, so a stop never misses a cache_dirs that is just starting
 exec 9>/var/lock/rc.cachedirs.lock
-if [[ $1 == stop || $1 == restart ]]; then
-	# Do not wait for a start that itself waits for a disk, end it
+if [[ $1 == stop || $1 == restart || $1 == array_start ]]; then
+	# Do not wait for a start that itself waits for a disk, end it. When the array starts, an
+	# earlier start did not find all disks anyway.
 	for _ in {1..60}; do
 		flock -w 1 9 && break
 		"$execute" -q &>/dev/null

@@ -5,7 +5,7 @@ Dynamix Cache Directories keeps folder information in memory to prevent unnecess
 One worker for each hard disk or pool walks through its folders again and again. After each scan it asks the kernel
 whether that scan had to read from disk. If not, everything is in memory and it may add a folder level. If it keeps
 having to read, the folders do not fit in memory and it goes back to fewer levels. A sleeping disk is not woken to add
-levels or to repeat an incomplete scan.
+levels, or to read again what was found missing. A scan that ran out of time without missing anything is repeated.
 
 Dynamix builds a GUI front-end to allow entering of parameters for the cache_dirs script which is running in the background.
 

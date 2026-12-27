@@ -319,6 +319,12 @@ check "which leaves nothing running" not running
 sleep 3
 check "and nothing starts later" not running
 check "and leaves no error" not test -e $status
+PATH="$work:$PATH" $rc start &
+sleep 2
+check "the array does not wait for an earlier start either" timeout 5 $plugin/event/disks_mounted
+check "and replaces it" within 15 cached disk1
+check "without an error" not test -e $status
+$rc stop
 settings service=0
 $rc start
 check "disabled does not start" not running
