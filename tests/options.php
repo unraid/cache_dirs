@@ -43,6 +43,17 @@ check('candidates while the array starts', true, isset(cachedirs_mounts($disks, 
 check('with flash storage', true, isset(cachedirs_mounts($disks, true, true)['/mnt/cache'], cachedirs_mounts($disks, true, true)['/mnt/disk2']));
 check('flash option', [false, true], [in_array('-f', cachedirs_args([]), true), in_array('-f', cachedirs_args(['flash'=>'-f']), true)]);
 check('no disks', [], cachedirs_mounts([]));
+check('names of the pools', ['cache', 'odd', 'tank'], cachedirs_pools($disks));
+$array = ['/mnt/disk1', '/mnt/disk11', '/mnt/disk4', '/mnt/disk5'];
+foreach (['a flash pool'=>[['cache'], ['/mnt/cache']], 'a pool that is gone'=>[['gone'], []], 'no pool'=>[[''], []]] as $what => [$pools, $extra])
+	check("array and $what", [], array_merge(array_diff($found = array_keys(cachedirs_mounts($disks, true, false, $pools)), $array, $extra), array_diff(array_merge($array, $extra), $found)));
+check('a chosen pool has all its devices', ['nvme0n1', 'nvme1n1'], cachedirs_mounts($disks, true, false, ['cache'])['/mnt/cache']);
+check('chosen pools', true, has(cachedirs_args(['flash'=>'pools', 'pools'=>'cache,my%2Cpool']), '-o', 'cache', '-o', 'my,pool'));
+check('no pool chosen', true, has(cachedirs_args(['flash'=>'pools', 'pools'=>'']), '-o', ''));
+check('a list that is not in use', false, in_array('-o', cachedirs_args(['flash'=>'', 'pools'=>'cache']), true));
+
+check('a star stands for all folders', cachedirs_args(['depth'=>'07', 'minDepth'=>'2']), cachedirs_args(['include'=>'*', 'depth'=>'07', 'minDepth'=>'2']));
+
 
 $args = cachedirs_args([]);
 check('all folders by default', false, in_array('-i', $args, true));

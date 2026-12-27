@@ -45,6 +45,8 @@ start_cache_dirs() {
 	rm -f "$list"
 	# The scanner stays behind: it must not keep our output or the lock below open
 	if ! error=$("$execute" "${args[@]}" 2>&1 >/dev/null </dev/null 9>&- | head -n 1; exit "${PIPESTATUS[0]}"); then
+		# A stop does not wait for a start, it kills cache_dirs
+		error=${error:-It was stopped while it was starting.}
 		log "cache_dirs not started. $error"
 		echo "error=\"${error//\"/\'}\"" >$status
 		return 1
@@ -65,11 +67,24 @@ stop_cache_dirs() {
 
 # One at a time, so a stop never misses a cache_dirs that is just starting
 exec 9>/var/lock/rc.cachedirs.lock
-flock -w 60 9
+if [[ $1 == stop || $1 == restart ]]; then
+	# Do not wait for a start that itself waits for a disk, end it
+	for _ in {1..60}; do
+		flock -w 1 9 && break
+		"$execute" -q &>/dev/null
+	done
+else
+	flock -w 60 9
+fi
 
 case "$1" in
 	'start')
 		start_cache_dirs ;;
+
+	# When the array starts: emhttp waits for this script, but need not wait for the disks. The
+	# lock stays with the background job, so a stop that follows still finds what it started.
+	'array_start')
+		start_cache_dirs </dev/null &>/dev/null & ;;
 
 	'stop')
 		stop_cache_dirs ;;
@@ -77,6 +92,6 @@ case "$1" in
 	'restart')
 		stop_cache_dirs && start_cache_dirs ;;
 *)
-	echo "Usage: $(basename "$0") start|stop|restart"
+	echo "Usage: $(basename "$0") start|array_start|stop|restart"
 	exit 1
 esac

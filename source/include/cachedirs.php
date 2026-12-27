@@ -11,8 +11,10 @@
 
 /* Shared by the settings page, rc.cachedirs and cache_dirs.
  *
- *   php cachedirs.php mounts [flash]
+ *   php cachedirs.php mounts [flash] [pool=<name> ...] | saved
  *                              one line per scannable mount: <path> TAB <device> [<device> ...]
+ *                              flash: also flash storage, pool: of the pools only these,
+ *                              saved: what the saved settings say
  *   php cachedirs.php args     cache_dirs arguments for the saved settings, NUL terminated
  */
 
@@ -23,9 +25,10 @@ const CACHEDIRS_DISKS   = '/var/local/emhttp/disks.ini';
 
 /* Mounted array disks and pools holding at least one hard disk, with their devices.
  * Flash storage never spins, so it is left out unless asked for with $flash. A device
- * is only taken for flash when emhttp says so explicitly. The contents of a missing or
+ * is only taken for flash when emhttp says so explicitly. When $pools is given, only the
+ * pools with these names are used, whatever they consist of. The contents of a missing or
  * disabled array disk are computed from all others. */
-function cachedirs_mounts(array $disks, bool $mounted = true, bool $flash = false): array {
+function cachedirs_mounts(array $disks, bool $mounted = true, bool $flash = false, ?array $pools = null): array {
 	$mounts = [];
 	/* What a failed array disk is computed from: the good data disks and one parity disk. */
 	$array = [];
@@ -40,8 +43,10 @@ function cachedirs_mounts(array $disks, bool $mounted = true, bool $flash = fals
 		$name = $disk['name'] ?? $slot;
 		if (!in_array($disk['type'] ?? '', ['Data', 'Cache'])) continue;
 		if ($mounted && ($disk['fsStatus'] ?? '') !== 'Mounted') continue;
+		$chosen = $pools !== null && $disk['type'] === 'Cache';
+		if ($chosen && !in_array((string)$name, $pools, true)) continue;
 		$devices = [];
-		$spins = $flash;
+		$spins = $flash || $chosen;
 		foreach ($disks as $key => $member) {
 			/* Further members of pool "tank" occupy the slots tank2, tank3, ... */
 			$owner = $member['name'] ?? $key;
@@ -58,6 +63,24 @@ function cachedirs_mounts(array $disks, bool $mounted = true, bool $flash = fals
 		if ($spins && $devices) $mounts["/mnt/$name"] = $devices;
 	}
 	return $mounts;
+}
+
+/* Names of all mounted pools. */
+function cachedirs_pools(array $disks): array {
+	$names = [];
+	$mounts = cachedirs_mounts($disks, true, true);
+	foreach ($disks as $slot => $disk) {
+		$name = $disk['name'] ?? $slot;
+		if (($disk['type'] ?? '') === 'Cache' && isset($mounts["/mnt/$name"])) $names[] = $name;
+	}
+	natcasesort($names);
+	return array_values($names);
+}
+
+/* The last two arguments of cachedirs_mounts for the saved settings. */
+function cachedirs_storage(array $cfg): array {
+	$mode = $cfg['flash'] ?? '';
+	return [$mode === '-f', $mode === 'pools' ? cachedirs_selected($cfg, 'pools') : null];
 }
 
 /* Top level folders on the given mounts. */
@@ -79,8 +102,10 @@ function cachedirs_encode(string $name): string {
 }
 
 /* Any other percent sign is from a version that did not encode names. */
-function cachedirs_selected(array $cfg): array {
-	$names = array_filter(array_map('trim', explode(',', $cfg['include'] ?? '')), 'strlen');
+function cachedirs_selected(array $cfg, string $key = 'include'): array {
+	/* Other versions of this plugin may have saved a star for all folders. */
+	if (trim($cfg[$key] ?? '') === '*') return [];
+	$names = array_filter(array_map('trim', explode(',', $cfg[$key] ?? '')), 'strlen');
 	return array_map(fn($name) => strtr($name, ['%25'=>'%', '%2C'=>',']), array_values($names));
 }
 
@@ -123,7 +148,7 @@ function cachedirs_check_other(array $words): void {
 		if (!preg_match('/^-[^-]/', $word)) throw new InvalidArgumentException("User defined options: unexpected '$word'");
 		for ($j = 1; $j < strlen($word); $j++) {
 			$flag = $word[$j];
-			if (strpos('acdDeilmMptUWXYZ', $flag) !== false) {
+			if (strpos('acdDeilmMoptUWXYZ', $flag) !== false) {
 				if ($j === strlen($word) - 1 && !isset($words[++$i])) throw new InvalidArgumentException("User defined options: -$flag needs a value");
 				break;
 			}
@@ -144,7 +169,10 @@ function cachedirs_args(array $cfg): array {
 	$args = ['-z', '-l', ($cfg['log'] ?? '') === 'on' ? 'on' : 'off'];
 	if (($cfg['suspend'] ?? '') === '-S') $args[] = '-S';
 	if (($cfg['shares'] ?? '') === '-u') $args[] = '-u';
-	if (($cfg['flash'] ?? '') === '-f') $args[] = '-f';
+	[$flash, $pools] = cachedirs_storage($cfg);
+	if ($flash) $args[] = '-f';
+	/* An empty name stands for no pool at all. */
+	if ($pools !== null) foreach ($pools ?: [''] as $pool) array_push($args, '-o', $pool);
 	/* The key was misspelled from the start; saved settings depend on it. */
 	if (($cfg['mulithreaded'] ?? '') === '-T') $args[] = '-T';
 
@@ -210,7 +238,9 @@ if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
 			$disks = @parse_ini_file(CACHEDIRS_DISKS, true, INI_SCANNER_RAW);
 			if ($disks === false) throw new InvalidArgumentException('The disk list cannot be read');
 			/* The status may lag behind while the array starts, cache_dirs checks the mounts itself. */
-			foreach (cachedirs_mounts($disks, false, ($argv[2] ?? '') === 'flash') as $mount => $devices) echo $mount, "\t", implode(' ', $devices), "\n";
+			$pools = array_values(array_map(fn($arg) => substr($arg, 5), preg_grep('/^pool=/', $argv)));
+			$storage = in_array('saved', $argv, true) ? cachedirs_storage(cachedirs_config()) : [in_array('flash', $argv, true), $pools ?: null];
+			foreach (cachedirs_mounts($disks, false, ...$storage) as $mount => $devices) echo $mount, "\t", implode(' ', $devices), "\n";
 			break;
 		case 'args':
 			foreach (cachedirs_args(cachedirs_config()) as $arg) echo $arg, "\0";

@@ -73,8 +73,8 @@ disk() {
 }
 : >/var/local/emhttp/disks.ini
 disk disk1 Data 1 Mounted && mkfs.xfs -q "$loop"
-disk disk2 Data 1 Mounted && mkfs.ext4 -q "$loop"
-disk fast Cache 0 Mounted && mkfs.ext4 -q "$loop"
+disk disk2 Data 1 Mounted && mkfs.ext4 -q -E lazy_itable_init=0,lazy_journal_init=0 "$loop"
+disk fast Cache 0 Mounted && mkfs.ext4 -q -E lazy_itable_init=0,lazy_journal_init=0 "$loop"
 disk tank Cache 1 Mounted
 disk tank2 Cache 1 -
 mkfs.btrfs -q -m raid1 -d raid1 "${loops[3]}" "${loops[4]}"
@@ -90,15 +90,19 @@ for i in {1..300}; do mkdir "/mnt/tank/Music/t/$i"; touch "/mnt/tank/Music/t/$i/
 mkdir -p "/mnt/disk1/My Movies/a/b/c/d/e/f" /mnt/disk1/Music/x "/mnt/disk2/My Movies/z" /mnt/disk1/appdata/deep "/mnt/disk2/we[ir]d *" /mnt/fast/onlyfast
 mkdir -p "/mnt/disk2/My Movies/z/1/2/3/4"
 for dir in z z/1 z/1/2 z/1/2/3 z/1/2/3/4; do touch "/mnt/disk2/My Movies/$dir/"file{1..10}; done
+dd if=/dev/zero of=/mnt/disk2/busy bs=64k count=4 2>/dev/null
 for i in {1..300}; do mkdir -p "/mnt/disk1/Music/x/$i"; touch "/mnt/disk1/Music/x/$i/song" "/mnt/disk1/My Movies/a/$i"; done
+# Many, because XFS reads the inodes of 32 neighbours at once
+touch /mnt/disk1/loose{1..400}
 sync
 
 echo 100 >$pressure
 rm -f /var/log/cache_dirs*
 
-# Replace find during scans. It still answers the check of the arguments at the start.
+# Replace find during scans. It still answers the check of the arguments at the start, and lists
+# the top level folders.
 find_with() {
-	printf '#!/bin/bash\n[[ "$*" == */mnt/*-links* ]] || exec /usr/bin/find "$@"\n%s\n' "$1" >"$work/find"
+	printf '#!/bin/bash\n[[ "$*" == */mnt/*-links* && "$*" != *-mindepth* ]] || exec /usr/bin/find "$@"\n%s\n' "$1" >"$work/find"
 	chmod +x "$work/find"
 }
 # Reads from the second disk, bypassing the cache
@@ -107,6 +111,7 @@ spundown() { sed -i "s/^spundown=.*/spundown=\"$1\"/" /var/local/emhttp/disks.in
 # usage: reads_of n: completed reads of the n-th disk
 reads_of() { awk '{print $1}' "/sys/block/${loops[$1]#/dev/}/stat"; }
 list_all() { ls -lR /mnt/disk1/Music "/mnt/disk1/My Movies" >/dev/null; }
+write_disk2() { while :; do dd if=/dev/zero of=/mnt/disk2/busy bs=64k count=4 oflag=direct conv=notrunc; sleep 0.02; done &>/dev/null; }
 
 echo "== adaptive scan"
 settings service=1 log=on minDepth=2 maximum=1
@@ -136,7 +141,7 @@ before=$(reads_of 0)
 list_all
 check "listing all files with details needs no disk access" test "$before" = "$(reads_of 0)"
 
-while :; do dd if=/dev/zero of=/mnt/disk2/busy bs=64k count=4 oflag=direct conv=notrunc; sleep 0.02; done &>/dev/null &
+write_disk2 &
 other=$!
 sleep 1
 check "writes of others are no cache miss" stays_cached disk2
@@ -161,6 +166,31 @@ check "removes its status" not test -e /var/run/cache_dirs
 check "restores the cache pressure" grep -qx 100 $pressure
 check "disk can be unmounted at once" umount /mnt/disk2
 mount -o noatime "${loops[1]}" /mnt/disk2
+
+echo "== disk in use"
+# Mounted anew, so nothing is in memory
+umount /mnt/disk1
+mount -o noatime "${loops[0]}" /mnt/disk1
+settings service=1 log=on minDepth=2 maximum=1 diskIdleTimer=600
+write_disk2 &
+other=$!
+$rc start
+check "gets all levels of an idle disk" within 30 state disk1 depth 9999
+before=$(reads_of 0)
+ls -l /mnt/disk1 >/dev/null
+check "keeps the whole top level in memory, also what is left out" test "$before" = "$(reads_of 0)"
+check "adds none while much is written" cached disk2
+check "to the disk" state disk2 depth 2
+kill $other
+check "but does soon after" within 70 state disk2 depth 9999
+$rc stop
+settings service=1 log=on minDepth=2 maximum=1 diskIdleTimer=3
+write_disk2 &
+other=$!
+$rc start
+check "adds levels during writes when it has waited" within 60 state disk2 depth 9999
+kill $other
+$rc stop
 
 echo "== sleeping disks"
 settings service=1 log=on minDepth=2 maximum=1
@@ -222,6 +252,7 @@ check "which count as one" [ "$(steps | grep -vc "for 3600 s")" = 0 ]
 $rc stop
 
 echo "== selection and options"
+mkdir -p "/mnt/disk1/New share"
 settings service=1 log=on adaptive=0 "include=My Movies,we[ir]d *" maximum=1
 check "starts fixed and unlimited" $rc restart
 check "scans" within 10 cached disk1
@@ -256,6 +287,38 @@ settings service=1 log=on flash=-f maximum=1
 $rc start
 check "scans flash storage when asked to" within 15 cached fast
 $rc stop
+settings service=1 log=on flash=pools pools=fast maximum=1
+$rc start
+check "scans a chosen flash pool" within 15 cached fast
+check "and the array" within 15 cached disk1
+check "but no other pool" not test -e /var/run/cache_dirs/tank.ini
+$rc stop
+settings service=1 log=on flash=pools maximum=1
+$rc start
+check "scans the array alone" within 15 cached disk1
+check "when no pool is chosen" not test -e /var/run/cache_dirs/tank.ini
+$rc stop
+settings service=1 log=on 'include=*' flash=pools pools=fast maximum=1
+$rc start
+check "a star stands for all folders" within 15 state disk1 folders 3
+php -r '$_SERVER = []; require "/usr/local/emhttp/plugins/dynamix.cache.dirs/include/diagnostics.php";' >"$work/diagnostics.zip"
+check "diagnostics can be downloaded" unzip -tqq "$work/diagnostics.zip"
+check "with the pools in use" grep -q ^/mnt/fast <(unzip -p "$work/diagnostics.zip" report.txt)
+check "and no others" not grep -q ^/mnt/tank <(unzip -p "$work/diagnostics.zip" report.txt)
+check "with the log" grep -q cache_dirs.log <(unzip -l "$work/diagnostics.zip")
+check "and leave nothing behind" not compgen -G "/tmp/cache_dirs_zip.*"
+$rc stop
+# The list of folders takes long, as on a disk that does not answer
+printf '#!/bin/bash\n[[ "$*" == */mnt/*-mindepth* ]] && sleep 20\nexec /usr/bin/find "$@"\n' >"$work/find"
+chmod +x "$work/find"
+settings service=1 log=on maximum=1
+check "the array does not wait for the start" env "PATH=$work:$PATH" timeout 2 $plugin/event/disks_mounted
+sleep 1
+check "nor does stopping it" timeout 10 $plugin/event/stopping_svcs
+check "which leaves nothing running" not running
+sleep 3
+check "and nothing starts later" not running
+check "and leaves no error" not test -e $status
 settings service=0
 $rc start
 check "disabled does not start" not running

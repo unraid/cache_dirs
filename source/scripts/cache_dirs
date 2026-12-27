@@ -34,6 +34,7 @@ state_dir="/var/run/cache_dirs"             # one file for each worker, read by 
 status_file="/var/run/cache_dirs.status"    # why there are no workers
 pressure_file="/var/run/cache_dirs.pressure"
 disks_ini="/var/local/emhttp/disks.ini"
+zip_dir="${CACHE_DIRS_ZIP_DIR:-/boot/logs}"    # the settings page has it made elsewhere, to download it
 helper="/usr/local/emhttp/plugins/dynamix.cache.dirs/include/cachedirs.php"
 
 usage() {
@@ -48,7 +49,8 @@ Usage: $program_name [options]
 What to cache:
  -i NAME  =   cache only this top level folder (may be repeated, may be a pattern)
  -e NAME  =   leave out this top level folder (may be repeated, may be a pattern)
- -f       =   also scan pools that have only flash storage
+ -f       =   also scan flash storage
+ -o NAME  =   of the pools scan only this one, even if it is flash storage (may be repeated, '' for no pool at all)
  -u       =   also scan the user shares (/mnt/user)
  -a ARGS  =   arguments for find, replaces the default '-noleaf'. Actions that change files or run programs are refused
 
@@ -56,7 +58,7 @@ How deep:
  -c NN    =   start with this many levels, and never go below (default=4)
  -d NN    =   never go deeper than this, 0 is unlimited (default)
  -D NN    =   always scan this many levels, 0 is unlimited
- -W NN    =   when other programs keep reading from a disk, wait this many seconds before adding a level (default=60)
+ -W NN    =   when other programs keep using a disk, wait this many seconds before adding a level (default=60)
  -t NN    =   most seconds until deeper levels are tried again after they did not stay in memory (default=86400)
               The first time it is an hour, then twice as long each time
 
@@ -88,7 +90,7 @@ action=start
 include_array=()
 exclude_array=()
 scan_user_shares=0
-flash=""
+mount_args=()
 one_at_a_time=0
 pause_for_mover=1
 commandargs=$*
@@ -114,6 +116,10 @@ max_misses=3
 forget_misses=3600
 longest_pause=3600
 longest_scan=3600
+# Add no level right after this much was written to a disk (KiB per second). The system itself
+# writes a little all the time. Linux may hold back data for 35 seconds, then write it at once.
+busy_writes=1024
+busy_seconds=40
 
 log() {
   [ $background = "no" ] && [ $verbose = "yes" ] && echo "$*"
@@ -149,9 +155,10 @@ run_diagnostics() {
     echo "cache_dirs $version on Unraid $(cat /etc/unraid-version 2>/dev/null), kernel $(uname -r)"
     echo "################## STATUS #######################"
     cat "$status_file" "$state_dir"/*.ini 2>/dev/null
+    echo "saved settings as arguments: $(php "$helper" args 2>&1 | tr '\0' ' ')"
     echo "vfs_cache_pressure=$(cat /proc/sys/vm/vfs_cache_pressure)"
     echo "################## MOUNTS #######################"
-    php "$helper" mounts $flash 2>&1
+    php "$helper" mounts "${mount_args[@]:-saved}" 2>&1
     echo "################## PS #######################"
     ps -e -o ppid,pid,pgid,%cpu,%mem,vsz,rss,etime,cputime,ni,args | grep -E 'PPID|cache_dirs|find|mover' | grep -v grep
     echo "################## MEMORY #######################"
@@ -161,8 +168,8 @@ run_diagnostics() {
   cp /boot/config/plugins/dynamix.cache.dirs/dynamix.cache.dirs.cfg "$work/settings.cfg" 2>/dev/null
   grep -h cache_dirs /var/log/syslog > "$work/syslog.txt" 2>/dev/null
   cp "$run_log" "$run_log.1" "$work" 2>/dev/null
-  mkdir -p /boot/logs
-  zip="/boot/logs/cache_dirs_diagnostics-$(date +%Y%m%d-%H%M%S).zip"
+  mkdir -p "$zip_dir"
+  zip="$zip_dir/cache_dirs_diagnostics-$(date +%Y%m%d-%H%M%S).zip"
   if zip -qj "$zip" "$work"/*; then
     echo "Generated $zip"
   else
@@ -173,14 +180,14 @@ run_diagnostics() {
   [ -n "$zip" ]
 }
 
-while getopts "a:p:m:M:c:d:D:e:i:l:FfszBbwuvVhqSU:t:W:X:Y:Z:LTP" opt; do
+while getopts "a:p:m:M:c:d:D:e:i:l:o:FfszBbwuvVhqSU:t:W:X:Y:Z:LTP" opt; do
   case $opt in
   a ) args="$OPTARG" ;;
   c ) min_depth="$OPTARG" ;;
   d ) max_depth="$OPTARG" ;;
   D ) fixed_depth="$OPTARG" ;;
   e ) exclude_array+=("$OPTARG") ;;
-  f ) flash=flash ;;
+  f ) mount_args+=(flash) ;;
   F ) background=no ;;
   h ) usage; exit 0 ;;
   i ) include_array+=("$OPTARG") ;;
@@ -193,6 +200,7 @@ while getopts "a:p:m:M:c:d:D:e:i:l:FfszBbwuvVhqSU:t:W:X:Y:Z:LTP" opt; do
   L ) action=diagnostics ;;
   m ) min_pause="$OPTARG" ;;
   M ) max_pause="$OPTARG" ;;
+  o ) mount_args+=("pool=$OPTARG") ;;
   p ) cache_pressure="$OPTARG" ;;
   P ) action=count ;;
   q ) action=stop ;;
@@ -330,7 +338,7 @@ load_mounts() {
   local list mount devices
   mounts=()
   declare -gA devices_of=()
-  list=$(php "$helper" mounts $flash 2>&1) || fail "${list:-cannot determine the mounted disks}"
+  list=$(php "$helper" mounts "${mount_args[@]}" 2>&1) || fail "${list:-cannot determine the mounted disks}"
   while IFS=$'\t' read -r mount devices; do
     [ -n "$mount" ] && mountpoint -q "$mount" || continue
     mounts+=("$mount")
@@ -350,6 +358,8 @@ matches() {
 }
 
 # usage: find_folders seconds mount...
+# Looks at the inode of everything at the top, like a scan does (see find_args), because
+# listing the top level also needs those of folders that are not cached.
 # Fill folders with the names of the top level folders to cache on the given mounts:
 #   all folders, or those matching -i when given, less those matching -e
 # Sets problem and returns the status of find when there is no list, 124 when it took too long.
@@ -365,7 +375,7 @@ find_folders() {
     (( ${#include_array[@]} )) && ! matches "$name" "${include_array[@]}" && continue
     matches "$name" "${exclude_array[@]}" && continue
     folders+=("$name")
-  done < <(set -o pipefail ; timeout "$1" find "${@:2}" -mindepth 1 -maxdepth 1 -ignore_readdir_race -type d -printf '%f\0' 2>/dev/null | sort -z)
+  done < <(set -o pipefail ; timeout "$1" find "${@:2}" -mindepth 1 -maxdepth 1 -ignore_readdir_race -links 0 -prune , -type d -printf '%f\0' 2>/dev/null | sort -z)
   wait $! # so that its reads are counted as ours
   status=$?
   problem=""
@@ -397,7 +407,7 @@ fi
 load_mounts
 if (( ${#mounts[@]} == 0 )) ; then
   message="No mounted hard disks to cache"
-  [ -n "$flash" ] || message+=", and scanning flash storage is not enabled"
+  (( ${#mount_args[@]} )) || message+=", and scanning flash storage is not enabled"
   syslog "$message"
   echo "message=\"$message\"" > "$status_file"
   exit 0
@@ -405,15 +415,30 @@ fi
 
 #################################### The workers ###################################
 
-# Sets disk_reads to the reads completed by the disks of this worker, by any program,
-# or to nothing if a disk cannot be read.
-count_disk_reads() {
-  local device reads
-  disk_reads=""
+# For the disks of this worker and any program, sets
+#   disk_reads    to the completed reads, or to nothing if a disk cannot be read
+#   disk_written  to the KiB written
+count_disk_io() {
+  local device reads sectors
+  disk_reads="" disk_written=0
   for device in "${devices[@]}"; do
-    read -r reads _ 2>/dev/null < "/sys/block/$device/stat" || { disk_reads="" ; return ; }
+    read -r reads _ _ _ _ _ sectors _ 2>/dev/null < "/sys/block/$device/stat" || { disk_reads="" ; return ; }
     disk_reads+="$device:$reads "
+    (( disk_written += sectors / 2 ))
   done
+}
+
+# Remember when much was written to the disk. Most scans are too short to tell, so compare with
+# what we saw at least a second ago.
+written_seen=-$busy_seconds sample_time=0 sample_written=0
+notice_writes() {
+  local now=${EPOCHREALTIME/[.,]/}
+  (( now - sample_time >= 1000000 )) || return
+  if (( sample_time && (disk_written - sample_written) * 1000000 / (now - sample_time) >= busy_writes )) ; then
+    written_seen=$SECONDS
+  fi
+  sample_time=$now
+  sample_written=$disk_written
 }
 
 # Sets own_reads to the bytes this worker and its finished children read from any disk,
@@ -453,11 +478,13 @@ is_mover_running() {
 #   from_memory   1 if this scan did not have to read from disk
 #   read_kib      what it read from disk
 #   disk_in_use   1 if some other program read from the disk meanwhile
+#   written_seen  when much was written to the disk, see notice_writes
 scan() {
   local before after own_before status started left folder message walked=0 paths=()
   (( one_at_a_time )) && flock 8
   started=${EPOCHREALTIME/[.,]/}
-  count_disk_reads ; before=$disk_reads
+  count_disk_io ; before=$disk_reads
+  notice_writes
   count_own_reads ; own_before=$own_reads
 
   # Each time, there may be a new share
@@ -482,7 +509,8 @@ scan() {
   fi
 
   count_own_reads
-  count_disk_reads ; after=$disk_reads
+  count_disk_io ; after=$disk_reads
+  notice_writes
   milliseconds=$(( (${EPOCHREALTIME/[.,]/} - started) / 1000 ))
   (( one_at_a_time )) && flock -u 8
 
@@ -611,7 +639,7 @@ keep_cached() {
           deepest=$max_depth
           retried=$SECONDS
         fi
-        if (( depth < deepest && (! disk_in_use || SECONDS - depth_since >= busy_wait) )) && ! is_asleep ; then
+        if (( depth < deepest && (! disk_in_use && SECONDS - written_seen >= busy_seconds || SECONDS - depth_since >= busy_wait) )) && ! is_asleep ; then
           write_state cached
           add_level
           continue

@@ -35,9 +35,14 @@ $cfg = cachedirs_unescape($cfg);
 
 /* Folders on the disks that will be scanned. Keep saved folders that are not there now,
    their disk may be missing or the array stopped. */
-$found    = cachedirs_folders(array_keys(cachedirs_mounts($disks ?? [], true, ($cfg['flash'] ?? '') == '-f')));
+$found    = cachedirs_folders(array_keys(cachedirs_mounts($disks ?? [], true, ...cachedirs_storage($cfg))));
 $selected = cachedirs_selected($cfg);
 $folders  = array_merge($found, array_diff($selected, $found));
+
+/* The same for pools. */
+$mounted  = cachedirs_pools($disks ?? []);
+$chosen   = cachedirs_selected($cfg, 'pools');
+$pools    = array_merge($mounted, array_diff($chosen, $mounted));
 
 /* Written by cache_dirs: why it does not run, and one file for each disk or pool. */
 $status = @parse_ini_file('/var/run/cache_dirs.status', false, INI_SCANNER_RAW) ?: [];
@@ -85,16 +90,22 @@ function prepareCache(form, submitter) {
 		}
 	}
 	form.elements['include'].value = include.join(',');
+	/* No pool at all is a valid choice. */
+	form.elements['pools'].value = $('#s2 option:selected').map(function(){return this.value;}).get().join(',');
 	return true;
 }
 function folderMode() {
 	$('#folderList').toggle($('#folderMode').val() == 'selected');
 }
+function poolMode() {
+	$('#poolList').toggle($('#poolMode').val() == 'pools');
+}
 $(function() {
 	let size = Math.max(window.innerHeight-$('#pin').offset().top-150,150);
-	/* The list must be visible while its width is determined. */
-	$('#s1').dropdownchecklist({maxDropHeight:size, width:300, explicitClose:'..._(close)_'});
+	/* The lists must be visible while their width is determined. */
+	$('#s1,#s2').dropdownchecklist({maxDropHeight:size, width:300, explicitClose:'..._(close)_'});
 	folderMode();
+	poolMode();
 	showStatus('cache_dirs');
 });
 </script>
@@ -104,6 +115,7 @@ $(function() {
 <input type="hidden" name="#command" value="<?=CACHE_DIRS_RC;?>">
 <input type="hidden" name="#arg[1]" value="restart">
 <input type="hidden" name="include" value="<?=htmlspecialchars($cfg['include'])?>">
+<input type="hidden" name="pools" value="<?=htmlspecialchars($cfg['pools'] ?? '')?>">
 <!-- Enter activates the first submit button of a form, which must not be Default. -->
 <input type="submit" name="#apply" value="_(Apply)_" style="display:none" tabindex="-1" aria-hidden="true">
 <div class="bitstream" style="position:absolute;right:0;"><?=trim(exec(CACHE_DIRS_SCRIPT." -V"))?></div>
@@ -168,14 +180,24 @@ _(Scan user shares (/mnt/user))_:
 > Also scan /mnt/user, once the folders on all disks are in memory. This needs much more processor time and is normally not necessary. Try it if disks still spin up when you open a user share.
 :end
 
-_(Scan flash storage)_:
-: <select name="flash">
-  <?=mk_option($cfg['flash'] ?? '', "", _("No"))?>
-  <?=mk_option($cfg['flash'] ?? '', "-f", _("Yes"))?>
+_(Storage to scan)_:
+: <span class="inline-block"><select name="flash" id="poolMode" onchange="poolMode()">
+  <?=mk_option($cfg['flash'] ?? '', "", _("Hard disks"))?>
+  <?=mk_option($cfg['flash'] ?? '', "-f", _("Hard disks and flash storage"))?>
+  <?=mk_option($cfg['flash'] ?? '', "pools", _("Array and chosen pools"))?>
   </select>
+  <span id="poolList"><select id="s2" style="display:none" multiple>
+  <?foreach ($pools as $pool):?>
+    <option value="<?=htmlspecialchars(cachedirs_encode($pool))?>"<?=in_array($pool, $chosen) ? ' selected' : ''?>><?=htmlspecialchars($pool)?><?=in_array($pool, $mounted) ? '' : ' ('._('not mounted now').')'?></option>
+  <?endforeach;?>
+  </select></span></span>
 
 :cachedirs_flash_plug:
-> Also scan pools that have only SSD or NVMe devices. They do not spin up, so normally there is nothing to gain. Without disk access such a device can stay in a power saving state for longer.
+> **Hard disks** scans the hard disks of the array, and each pool with at least one hard disk.
+>
+> **Hard disks and flash storage** adds SSD and NVMe devices. They do not spin up, so normally there is nothing to gain. Without disk access such a device can stay in a power saving state for longer.
+>
+> **Array and chosen pools** scans the hard disks of the array, and exactly the pools you choose. This is the way to leave out a pool, or to add just one that has only flash storage. Choose none to scan the array alone.
 :end
 
 _(Included folders)_:
@@ -225,7 +247,7 @@ _(Wait for a disk in use)_ (_(sec)_):
 : <?=cachedirs_number_input($cfg, 'diskIdleTimer', '60')?>
 
 :cachedirs_idle_timer_plug:
-> While other programs keep reading from a disk, adaptive depth waits this long before it adds a level. If the disk is not in use it adds a level right away. Default is 60.
+> While other programs keep reading from a disk or write a lot to it, adaptive depth waits this long before it adds a level. If the disk is not in use it adds a level right away. Default is 60.
 :end
 
 _(Timeout while reading folders into memory)_ (_(sec)_):
@@ -285,13 +307,14 @@ _(Logging)_:
   <?=mk_option($cfg['log'], "off", _("Disabled"))?>
   <?=mk_option($cfg['log'], "on", _("Enabled"))?>
   </select>
-  <?if (is_file('/var/log/cache_dirs.log')):?><input type="button" value="_(View log)_" onclick="openTerminal('log','cache_dirs','cache_dirs.log')"><?endif;?>
+  <?if (is_file('/var/log/cache_dirs.log')):?><input type="button" value="_(Show log)_" onclick="openTerminal('log','cache_dirs','cache_dirs.log')"><?endif;?>
+  <input type="button" value="_(Get diagnostics)_" onclick="location.href='/plugins/<?=CACHE_DIRS_PLUGIN?>/include/diagnostics.php'">
 
 :cachedirs_logging_plug:
 > Select whether logging is enabled or disabled. The log /var/log/cache_dirs.log tells when folders were read from disk and when the depth changed.
 > It is kept in memory, limited to 5 MB plus one older part of the same size, and removed when logging is disabled.
 >
-> To report a problem, enable logging for a while and run `/usr/local/emhttp/plugins/dynamix.cache.dirs/scripts/cache_dirs -L`. It saves a zip file in the logs folder of the flash drive. Review it before you share it, it contains folder names.
+> To report a problem, enable logging for a while. Then **Get diagnostics** gives you a zip file with this log, your settings, and the state of the disks and memory. Look through it before you share it, it contains folder names.
 :end
 
 _(User defined options)_:

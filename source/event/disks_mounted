@@ -1,2 +1,2 @@
 #!/bin/bash
-/usr/local/emhttp/plugins/dynamix.cache.dirs/scripts/rc.cachedirs start >/dev/null
+/usr/local/emhttp/plugins/dynamix.cache.dirs/scripts/rc.cachedirs array_start
