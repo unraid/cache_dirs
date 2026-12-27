@@ -23,5 +23,5 @@ jobs:
         run: php tests/options.php
       - name: Scanner
         run: |
-          sudo apt-get install -y -qq xfsprogs btrfs-progs >/dev/null
+          sudo apt-get install -y -qq xfsprogs btrfs-progs inotify-tools >/dev/null
           sudo CACHE_DIRS_TEST_MACHINE=1 tests/run.sh

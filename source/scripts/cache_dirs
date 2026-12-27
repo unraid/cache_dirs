@@ -31,6 +31,8 @@ state_dir="/var/run/cache_dirs"             # one file for each worker, read by 
 status_file="/var/run/cache_dirs.status"    # why there are no workers
 pressure_file="/var/run/cache_dirs.pressure"
 disks_ini="/var/local/emhttp/disks.ini"
+devs_ini="/var/local/emhttp/devs.ini"      # the same for unassigned disks
+unassigned_dir="/var/state/unassigned.devices"
 zip_dir="${CACHE_DIRS_ZIP_DIR:-/boot/logs}"    # the settings page has it made elsewhere, to download it
 helper="/usr/local/emhttp/plugins/dynamix.cache.dirs/include/cachedirs.php"
 
@@ -40,15 +42,22 @@ show_help() {
 Usage: $self [options]
        $self -q      = stop the instance running in the background
        $self -V      = print program version
-       $self -P      = count the files and folders in each top level folder and exit, uses -d, -i and -e
+       $self -P      = count the files and folders in each top level folder and exit, uses -d, -i, -e and -H
        $self -L      = generate diagnostics zip-file in /boot/logs and exit
 
 What to cache:
  -i NAME  =   cache only this top level folder (may be repeated, may be a pattern)
  -e NAME  =   leave out this top level folder (may be repeated, may be a pattern)
+ -E PATH  =   leave out what is inside this folder, given in full, for example /mnt/user/system/docker (may be repeated)
+              It is left out on every disk and pool. With just a disk or pool, such as /mnt/fast, that is not scanned.
+              But -u looks at all disks
+ -H       =   leave out hidden folders, those with a name that starts with a dot, at every level. Not one named with -i
+ -I       =   also keep the small files in memory that Finder and Explorer read when they open a folder
  -f       =   also scan flash storage
  -o NAME  =   of the pools scan only this one, even if it is flash storage (may be repeated, '' for no pool at all)
  -u       =   also scan the user shares (/mnt/user)
+ -x       =   also scan all drives mounted by Unassigned Devices (/mnt/disks), -i does not apply to them
+ -n NAME  =   leave out this top level folder on those drives only (may be repeated, may be a pattern)
  -a ARGS  =   arguments for find, replaces the default '-noleaf'. Actions that change files or run programs are refused
 
 How deep:
@@ -69,7 +78,8 @@ How often and how long:
  -T       =   scan one disk at a time
 
 System:
- -p NN    =   set vfs_cache_pressure (default=10). Lower keeps folders in memory longer, 0 never releases them
+ -p NN    =   set vfs_cache_pressure (default=10). Lower keeps folders in memory longer. At least 1,
+              with 0 Linux would never release them, and could run out of memory
  -U NN    =   limit the memory of each process to NN KiB (default=50000), 0 sets no limit
  -l on    =   log to $log_file, -l off removes the log
  -s       =   log the number of folders instead of their names
@@ -85,8 +95,12 @@ count_folders=0
 one_line=0
 action=start
 include_array=()
-exclude_array=()
+exclude_array=() unassigned_exclude=()
+exclude_paths=()
 scan_user_shares=0
+scan_unassigned=0
+skip_hidden=0
+keep_view_files=0
 mount_args=()
 one_at_a_time=0
 pause_for_mover=1
@@ -118,6 +132,12 @@ longest_scan=3600
 # writes a little all the time. Linux may hold back data for 35 seconds, then write it at once.
 busy_writes=1024
 busy_seconds=40
+# What Finder and Explorer read when they open a folder. Look for them every five minutes, and
+# leave out what is larger than 1 MiB, or more than 64 MiB on a disk.
+view_files='/(\.DS_Store|desktop\.ini|Thumbs\.db|folder\.(jpg|png|ico))$'
+view_files_pause=${CACHE_DIRS_VIEW_PAUSE:-300}    # shorter in the tests
+largest_view_file=1048576
+most_view_files=67108864
 
 note() {
   (( foreground && print_log )) && echo "$*"
@@ -157,6 +177,8 @@ make_report() {
     echo "vfs_cache_pressure=$(cat /proc/sys/vm/vfs_cache_pressure)"
     echo ; echo "== What is scanned"
     php "$helper" mounts "${mount_args[@]:-saved}" 2>&1
+    php "$helper" unassigned 2>&1
+    grep " /mnt/disks/" /proc/mounts
     echo ; echo "== Processes"
     ps -e -o ppid,pid,pgid,%cpu,%mem,vsz,rss,etime,cputime,ni,args | grep -E 'PPID|cache_dirs|find|mover' | grep -v grep
     echo ; echo "== Memory"
@@ -177,16 +199,19 @@ make_report() {
   [ -n "$zip" ]
 }
 
-while getopts "a:p:m:M:c:d:D:e:i:l:o:FfszBbwuvVhqSU:t:W:X:Y:Z:LTP" option; do
+while getopts "a:p:m:M:c:d:D:e:E:i:l:n:o:FfHIszBbwuvVhqSU:t:W:X:Y:Z:LTPx" option; do
   case $option in
   a ) find_options=$OPTARG ;;
   c ) min_depth="$OPTARG" ;;
   d ) max_depth="$OPTARG" ;;
   D ) fixed_depth="$OPTARG" ;;
   e ) exclude_array+=("$OPTARG") ;;
+  E ) exclude_paths+=("$OPTARG") ;;
   f ) mount_args+=(flash) ;;
   F ) foreground=1 ;;
   h ) show_help; exit 0 ;;
+  H ) skip_hidden=1 ;;
+  I ) keep_view_files=1 ;;
   i ) include_array+=("$OPTARG") ;;
   l ) case "$OPTARG" in
       on ) touch "$log_file" ;;
@@ -197,6 +222,7 @@ while getopts "a:p:m:M:c:d:D:e:i:l:o:FfszBbwuvVhqSU:t:W:X:Y:Z:LTP" option; do
   L ) action=diagnostics ;;
   m ) min_pause="$OPTARG" ;;
   M ) max_pause="$OPTARG" ;;
+  n ) unassigned_exclude+=("$OPTARG") ;;
   o ) mount_args+=("pool=$OPTARG") ;;
   p ) wanted_pressure=$OPTARG ;;
   P ) action=count ;;
@@ -210,6 +236,7 @@ while getopts "a:p:m:M:c:d:D:e:i:l:o:FfszBbwuvVhqSU:t:W:X:Y:Z:LTP" option; do
   v ) print_log=1 ;;
   V ) echo "$self version: $version" ; exit ;;
   W ) busy_wait="$OPTARG" ;;
+  x ) scan_unassigned=1 ;;
   X ) timeout_reading="$OPTARG" ;;
   Y ) timeout_busy="$OPTARG" ;;
   Z ) timeout_cached="$OPTARG" ;;
@@ -297,8 +324,9 @@ done
 for setting in max_depth fixed_depth; do
   [ -n "${!setting}" ] && (( ${!setting} == 0 || ${!setting} > unlimited )) && printf -v "$setting" '%d' $unlimited
 done
-# timeout takes 0 for no limit, and without a pause we would keep a processor busy
-for setting in min_depth min_pause max_pause timeout_reading timeout_busy timeout_cached; do
+# timeout takes 0 for no limit, without a pause we would keep a processor busy, and with a
+# cache pressure of 0 the system could run out of memory
+for setting in min_depth min_pause max_pause timeout_reading timeout_busy timeout_cached wanted_pressure; do
   (( ${!setting} > 0 )) || printf -v "$setting" '%d' 1
 done
 (( max_pause < min_pause )) && max_pause=$min_pause
@@ -322,13 +350,45 @@ for word in "${find_args[@]}"; do
   esac
 done
 (( ${#find_args[@]} )) || find_args=(-true)
+# A hidden folder itself still counts, a listing of the folder around it shows it
+skip_args=() skip_mounts=()
+if (( skip_hidden )) ; then
+  # Below the top level, there someone may have chosen one
+  skip_args=(-type d -name ".*" -path "/mnt/*/*/*" -prune -o)
+  (( ${#include_array[@]} )) || exclude_array+=(".*")
+fi
+# usage: escaped text characters: put a backslash before each of these characters
+escaped() { sed "s/[$2]/\\\\&/g" <<<"$1"; }
+for path in "${exclude_paths[@]}"; do
+  path=${path%"${path##*[^/]}"}
+  [[ "$path" =~ ^/mnt/(remotes|rootshare|addons)(/|$) ]] && fail "-E: '$path' is not on a disk that is scanned"
+  # A whole disk or pool is not scanned at all
+  if [[ "$path" =~ ^/mnt/(disks/)?[^/]+$ && ! "$path" =~ ^/mnt/(user|user0|disks)$ ]] ; then
+    skip_mounts+=("$path")
+    continue
+  fi
+  [[ "$path" =~ ^/mnt/(disks/)?[^/]+/(.*[^/])$ ]] || fail "-E needs a disk, a pool, or a folder below those or /mnt/user, not '$path'"
+  # A share can be on any disk, but a drive of Unassigned Devices is on its own
+  folder=${BASH_REMATCH[2]}
+  regex="/mnt/[^/]+/$(escaped "$folder" '][\\.*^$+?')"
+  [ -n "${BASH_REMATCH[1]}" ] && regex=$(escaped "$path" '][\\.*^$+?')
+  # Compare the name first, that is faster
+  skip_args+=(-type d -name "$(escaped "${folder##*/}" '][\\*?')" -regex "$regex" -prune -o)
+done
 # find knows from the folder what is a file, and does not look at its inode unless asked to.
 # But a folder listing needs the inodes, so test something that is only found there.
 # No inode has 0 links, so -prune never runs. It is there because find 4.9 (Unraid 6.12)
 # otherwise swaps both sides of the comma, and then prints nothing.
-find_args=(-ignore_readdir_race -nowarn -links 0 -prune , "(" "${find_args[@]}" ")")
+find_args=(-ignore_readdir_race -nowarn -links 0 -prune , "(" "${skip_args[@]}" "(" "${find_args[@]}" ")" ")")
 # find reports a bad expression just like an unreadable folder, so rule that out first
 message=$(find / -maxdepth 0 "${find_args[@]}" 2>&1 >/dev/null) || fail "-a is not valid: ${message:-$find_options}"
+
+# usage: is_skipped mount
+is_skipped() {
+  local path
+  for path in "${skip_mounts[@]}"; do [ "$path" = "$1" ] && return 0 ; done
+  return 1
+}
 
 # Fill mounts with what to scan, and devices_of with the disks behind each
 load_mounts() {
@@ -337,7 +397,7 @@ load_mounts() {
   declare -gA devices_of=()
   list=$(php "$helper" mounts "${mount_args[@]}" 2>&1) || fail "${list:-cannot determine the mounted disks}"
   while IFS=$'\t' read -r mount devices; do
-    [ -n "$mount" ] && mountpoint -q "$mount" || continue
+    [ -n "$mount" ] && ! is_skipped "$mount" && mountpoint -q "$mount" || continue
     mounts+=("$mount")
     devices_of[$mount]=$devices
   done <<<"$list"
@@ -368,7 +428,13 @@ find_folders() {
   while IFS= read -r -d '' name; do
     [[ -n "${seen[$name]}" || "$name" == *$'\n'* ]] && continue
     seen[$name]=1
-    (( ${#include_array[@]} )) && ! matches "$name" "${include_array[@]}" && continue
+    if [[ "$2" == /mnt/disks/* ]] ; then
+      # Folders are chosen among the shares, and such a drive is no part of them
+      (( skip_hidden )) && [[ "$name" == .* ]] && continue
+      matches "$name" "${unassigned_exclude[@]}" && continue
+    else
+      (( ${#include_array[@]} )) && ! matches "$name" "${include_array[@]}" && continue
+    fi
     matches "$name" "${exclude_array[@]}" && continue
     folders+=("$name")
   done < <(set -o pipefail ; timeout "$1" find "${@:2}" -mindepth 1 -maxdepth 1 -ignore_readdir_race -links 0 -prune , -type d -printf '%f\0' 2>/dev/null | sort -z)
@@ -390,7 +456,7 @@ if [ $action = "count" ] ; then
   for folder in "${folders[@]}"; do
     paths=()
     for mount in "${mounts[@]}"; do paths+=("$mount/$folder"); done
-    echo "$folder: $(find "${paths[@]}" -maxdepth "$max_depth" 2>/dev/null | wc -l)"
+    echo "$folder: $(find "${paths[@]}" -maxdepth "$max_depth" "${skip_args[@]}" -print 2>/dev/null | wc -l)"
   done
   exit 0
 fi
@@ -401,7 +467,7 @@ if is_running "$old_pid" "$own_process" ; then
 fi
 
 load_mounts
-if (( ${#mounts[@]} == 0 )) ; then
+if (( ${#mounts[@]} == 0 && ! scan_unassigned )) ; then
   message="No mounted hard disks to cache"
   (( ${#mount_args[@]} )) || message+=", and scanning flash storage is not enabled"
   report "$message"
@@ -413,14 +479,15 @@ fi
 
 # For the disks of this worker and any program, sets
 #   disk_reads    to the completed reads, or to nothing if a disk cannot be read
+#   disk_read     to the bytes read
 #   disk_written  to the KiB written
 count_disk_io() {
-  local device reads sectors
-  disk_reads="" disk_written=0
+  local device reads read sectors
+  disk_reads="" disk_read=0 disk_written=0
   for device in "${devices[@]}"; do
-    read -r reads _ _ _ _ _ sectors _ 2>/dev/null < "/sys/block/$device/stat" || { disk_reads="" ; return ; }
+    read -r reads _ read _ _ _ sectors _ 2>/dev/null < "/sys/block/$device/stat" || { disk_reads="" ; return ; }
     disk_reads+="$device:$reads "
-    (( disk_written += sectors / 2 ))
+    (( disk_read += read * 512, disk_written += sectors / 2 ))
   done
 }
 
@@ -442,6 +509,12 @@ notice_writes() {
 count_own_reads() {
   local key value
   own_reads=""
+  # Another program reads for us, so it can be anything that was read from the disk
+  if (( is_fuse )) ; then
+    count_disk_io
+    [ -n "$disk_reads" ] && own_reads=$disk_read
+    return
+  fi
   while read -r key value; do
     [ "$key" = "read_bytes:" ] && own_reads=$value
   done 2>/dev/null < /proc/self/io
@@ -449,7 +522,8 @@ count_own_reads() {
 
 # Is one of the disks of this worker spun down? Asking the disk could wake it, but emhttp knows.
 is_asleep() {
-  local line device="" asleep="" own=" ${devices[*]} "
+  local line device="" asleep="" own=" ${devices[*]} " list=$disks_ini
+  [[ "$mount" == /mnt/disks/* ]] && list=$devs_ini
   while IFS= read -r line; do
     case "$line" in
       "["* )        [[ "$asleep" == 1 && "$own" == *" $device "* ]] && return 0
@@ -457,7 +531,7 @@ is_asleep() {
       device=* )    device=${line#*=} ; device=${device//\"/} ;;
       spundown=* )  asleep=${line#*=} ; asleep=${asleep//\"/} ;;
     esac
-  done 2>/dev/null < "$disks_ini"
+  done 2>/dev/null < "$list"
   [[ "$asleep" == 1 && "$own" == *" $device "* ]]
 }
 
@@ -476,7 +550,8 @@ is_mover_running() {
 #   disk_in_use   1 if some other program read from the disk meanwhile
 #   written_seen  when much was written to the disk, see notice_writes
 scan() {
-  local before after own_before status started left folder message walked=0 paths=()
+  local before after own_before status started left folder message walked=0
+  paths=()
   (( one_at_a_time )) && flock 8
   started=${EPOCHREALTIME/[.,]/}
   count_disk_io ; before=$disk_reads
@@ -533,10 +608,79 @@ scan() {
   fi
 }
 
+# Keep the contents of small files in memory too, once their names are, see view_files.
+# This never wakes a disk: while it sleeps only what is still in memory is used again, so that
+# Linux keeps it. And it must not keep a disk from falling asleep: when the files do not stay in
+# memory, wait four times as long before the next look, up to a day. When they do, half as long.
+# A look at a sleeping disk reads nothing in any case, so that says nothing about the files.
+read_view_files() {
+  local mode size name i before asleep=0 total=0 files=() cached=() expected=$(( depth != view_files_depth ))
+  view_files_read=$SECONDS view_files_depth=$depth
+  count_own_reads ; before=$own_reads
+  : > "$state.files"
+  view_files_found=0 view_files_cached=0
+  (( ${#paths[@]} )) || return
+  (( one_at_a_time )) && flock 8
+  # The same walk as a scan, so that this needs no other folders
+  while read -r mode size name; do
+    # Only regular files, reading a pipe could take forever
+    (( (16#$mode & 16#f000) == 16#8000 && size > 0 )) || continue
+    (( view_files_found++ ))
+    printf '%s\0' "$name" >&3
+    (( size <= largest_view_file && total + size <= most_view_files )) || continue
+    files+=("$name")
+    (( total += size ))
+  done < <(timeout "$timeout_cached" find "${paths[@]}" -maxdepth "$depth" "${find_args[@]}" 2>/dev/null |
+    grep -aiE "$view_files" | tr '\n' '\0' | xargs -0 -r stat -c '%f %s %n' 2>/dev/null) 3> "$state.files"
+  is_asleep && asleep=1
+  if (( asleep && ${#files[@]} )) ; then
+    mapfile -t cached < <(printf '%s\0' "${files[@]}" | xargs -0 fincore -b -n -r -o RES,SIZE 2>/dev/null)
+    # One line for each file, unless one is gone
+    if (( ${#cached[@]} == ${#files[@]} )) ; then
+      for i in "${!files[@]}"; do
+        read -r total size <<<"${cached[i]}"
+        (( total >= size )) || unset "files[i]"
+      done
+    else
+      files=()
+    fi
+  fi
+  (( ${#files[@]} )) && printf '%s\0' "${files[@]}" | timeout "$timeout_reading" xargs -0 cat -- >/dev/null 2>&1
+  (( one_at_a_time )) && flock -u 8
+  count_own_reads
+  if [ "$own_reads" = "$before" ] ; then
+    (( asleep )) || (( view_files_wait = view_files_wait / 2 > view_files_pause ? view_files_wait / 2 : view_files_pause ))
+  elif (( ! expected )) ; then
+    (( view_files_wait = view_files_wait * 4 < 86400 ? view_files_wait * 4 : 86400 ))
+    note "$mount: small files for Finder and Explorer did not stay in memory, next look in $view_files_wait s"
+  fi
+  if (( ${#files[@]} != view_files_kept )) ; then
+    view_files_kept=${#files[@]}
+    note "$mount: also keeping $view_files_kept small files for Finder and Explorer in memory"
+  fi
+  if (( is_zfs )) ; then
+    # ZFS does not tell what it has in memory. We have just read them, unless the disk sleeps.
+    view_files_cached=${#files[@]}
+    (( asleep )) && view_files_cached=""
+  fi
+}
+
+# How many of these files are in memory now? Linux may have dropped some since we read them. This
+# opens them, so do it only right after a scan that found everything about them in memory.
+count_view_files() {
+  local started=${EPOCHREALTIME/[.,]/}
+  (( is_zfs || SECONDS < view_files_recount )) && return
+  read -r view_files_found view_files_cached < <(timeout "$timeout_cached" xargs -0 -r fincore -b -n -r -o RES,SIZE < "$state.files" 2>/dev/null |
+    awk '{ if ($1 >= $2) cached++ } END { print NR, cached + 0 }')
+  # With very many files less often, so that it takes no more than a hundredth of the time
+  view_files_recount=$(( SECONDS + (${EPOCHREALTIME/[.,]/} - started) / 10000 ))
+}
+
 # Shown on the settings page. usage: write_state cached|reading|slow|waiting|paused
 write_state() {
   printf '%s="%s"\n' mount "$mount" state "$1" depth "$depth" folders "${#folders[@]}" entries "$entries" complete "$complete" \
-    problem "${problem//[\"$'\n']/ }" milliseconds "$milliseconds" scanned "$scanned" > "$state.new" && mv -f "$state.new" "$state.ini"
+    problem "${problem//[\"$'\n']/ }" milliseconds "$milliseconds" scanned "$scanned" \
+    view_files "$view_files_found" view_files_cached "$view_files_cached" > "$state.new" && mv -f "$state.new" "$state.ini"
   # Log what changed, not every scan
   if [[ "$1" != cached || "$1 $depth" != "$logged" || "$problem" != "$logged_problem" ]] ; then
     case "$1" in
@@ -592,11 +736,20 @@ keep_cached() {
   mount=$1
   devices=("${@:2}")
   state="$state_dir/${mount##*/}"
+  # It may have the name of a pool, but that has no colon
+  [[ "$mount" == /mnt/disks/* ]] && state="$state_dir/disks:${mount##*/}"
+  is_fuse=0 is_zfs=0
+  case "$(stat -f -c %T "$mount" 2>/dev/null)" in
+    fuse* ) is_fuse=1 ;;
+    zfs )   is_zfs=1 ;;
+  esac
   folders=() entries_at=()
   entries=0 complete=0 milliseconds=0 scanned=0 problem="" logged="" logged_problem="" last_miss=0
   missing=0 disk_in_use=1
   deepest=$max_depth
   deepest_since=0 retry_after=$first_retry retried=""
+  view_files_read=0 view_files_depth=0 view_files_kept=0 view_files_wait=$view_files_pause
+  view_files_found="" view_files_cached="" view_files_recount=0
   set_depth "$min_depth"
   local limit
 
@@ -644,6 +797,14 @@ keep_cached() {
       pause=$(( milliseconds / 1000 > max_pause ? milliseconds / 1000 : max_pause ))
       (( hits == 1 && depth < deepest )) && pause=$min_pause
       write_state cached
+      if (( keep_view_files && hits >= 2 && (depth != view_files_depth || SECONDS - view_files_read >= view_files_wait) )) ; then
+        read_view_files
+        view_files_recount=0
+      fi
+      if [ -n "$view_files_found" ] ; then
+        count_view_files
+        write_state cached
+      fi
     elif (( from_memory && timed_out )) ; then
       # Nothing was missing so far, there are just very many files or the processor is busy.
       # That tells nothing about the rest, so keep what we know about it.
@@ -681,7 +842,8 @@ keep_cached() {
 # Scan the user shares, as deep as all disks are cached. That should not need any disk.
 keep_user_shares_cached() {
   mount=/mnt/user
-  devices=()
+  devices=() is_fuse=0
+  view_files_found="" view_files_cached=""
   state="$state_dir/user"
   folders=()
   entries=0 complete=0 milliseconds=0 scanned=0 problem="" logged="" logged_problem="" pause=$max_pause needed=$timeout_reading
@@ -708,6 +870,138 @@ keep_user_shares_cached() {
   done
 }
 
+################################ Unassigned drives ###############################
+
+# They come and go while we run. Each one has a worker of its own, in unassigned_workers, and its
+# disks are in unassigned_disks.
+declare -A unassigned_workers=() unassigned_disks=()
+unassigned_seen=unknown unassigned_events="" unassigned_watcher="" unassigned_markers=""
+
+# Before it unmounts a drive, Unassigned Devices creates a file named after the partition. It
+# ignores one that is older than five minutes, and so do we.
+find_unmounting() {
+  mapfile -t unmounting < <(find "$unassigned_dir" -maxdepth 1 -name 'unmounting_*' -mmin -5 -printf '%f\n' 2>/dev/null)
+  unmounting=("${unmounting[@]#unmounting_}")
+  unmounting=("${unmounting[@]%.state}")
+}
+
+# usage: is_unmounting disk...
+is_unmounting() {
+  local name disk
+  for name in "${unmounting[@]}"; do
+    # With any other name we do not know which drive it is
+    [[ "$name" =~ ^(sd|hd|nvme|loop)[0-9a-z]+$ ]] || return 0
+    for disk; do
+      [[ "$name" == "$disk" || "$name" =~ ^"$disk"p[0-9]+$ ]] && return 0
+      [[ "$disk" != *[0-9] && "$name" =~ ^"$disk"[0-9]+$ ]] && return 0
+    done
+  done
+  return 1
+}
+
+# Scanning must not write to a disk. These drives are mounted with relatime: once a day, the first
+# to read a folder has the time written down. Changes nothing else, and only until it is unmounted.
+stop_access_times() {
+  local options
+  options=$(findmnt -n -o VFS-OPTIONS --mountpoint "$1" | tail -n 1)
+  [[ ",$options," == *,noatime,* ]] && return
+  options=",$options,"
+  options=${options/,relatime,/,}
+  mount -o "remount,bind${options}noatime" "$1" 2>/dev/null
+}
+
+# usage: end_unassigned mount...
+end_unassigned() {
+  local mount
+  for mount; do
+    kill_with_children "${unassigned_workers[$mount]}"
+    # Not everything after the dot, another drive can have a name that goes on there
+    rm -f "$state_dir/disks:${mount##*/}".{ini,new,files,count,error}
+    # Single quotes: unset expands the name once more, and a drive may be called $(reboot)
+    unset 'unassigned_workers[$mount]' 'unassigned_disks[$mount]'
+    note "$mount: no longer scanned"
+  done
+}
+
+# Start and end workers, so that there is one for each drive that is mounted now
+follow_unassigned() {
+  local now list mount disks
+  local -A found=()
+  # First of all, because an open folder can make it fail
+  find_unmounting
+  for mount in "${!unassigned_workers[@]}"; do
+    # shellcheck disable=SC2086 # device names have no spaces
+    is_unmounting ${unassigned_disks[$mount]} && end_unassigned "$mount"
+  done
+  now=$(awk '$2 ~ "^/mnt/disks/" { print $1, $2, $3 }' /proc/mounts)
+  # When it cannot be unmounted the list stays the same, but we have to start again
+  (( ${#unmounting[@]} )) && now+=" unmounting ${unmounting[*]}"
+  [ "$now" = "$unassigned_seen" ] && return
+  unassigned_seen=$now
+  if [ -n "$now" ] ; then
+    if ! list=$(ulimit -v unlimited ; php "$helper" unassigned 2>&1) ; then
+      report "Cannot determine the unassigned drives. $list"
+      return
+    fi
+    while IFS=$'\t' read -r mount disks; do
+      [ -n "$mount" ] && ! is_skipped "$mount" && found[$mount]=$disks
+    done <<<"$list"
+  fi
+  for mount in "${!unassigned_workers[@]}"; do
+    [ "${found[$mount]}" = "${unassigned_disks[$mount]}" ] || end_unassigned "$mount"
+  done
+  for mount in "${!found[@]}"; do
+    [ -n "${unassigned_workers[$mount]}" ] && continue
+    # shellcheck disable=SC2086 # device names have no spaces
+    is_unmounting ${found[$mount]} && continue
+    if ! stop_access_times "$mount" ; then
+      report "Not caching $mount, because each scan would write to it"
+      continue
+    fi
+    report "Caching on $mount"
+    # shellcheck disable=SC2086 # device names have no spaces
+    keep_cached "$mount" ${found[$mount]} 8> "$state_dir/lock" &
+    unassigned_workers[$mount]=$!
+    unassigned_disks[$mount]=${found[$mount]}
+  done
+  if (( ${#mounts[@]} + ${#unassigned_workers[@]} )) ; then
+    rm -f "$status_file"
+  else
+    echo 'message="No mounted disks to cache. Waiting for an unassigned drive."' > "$status_file"
+  fi
+}
+
+# Wait a few seconds, but no longer than until something is about to be unmounted
+wait_for_unassigned() {
+  local name names status end=$(( SECONDS + 5 ))
+  if [ -z "$unassigned_watcher" ] && [ -d "$unassigned_dir" ] && type inotifywait >/dev/null 2>&1 ; then
+    exec {unassigned_events}< <(exec inotifywait -mq -e create,attrib,moved_to --format %f "$unassigned_dir" 2>/dev/null)
+    unassigned_watcher=$!
+  fi
+  if [ -z "$unassigned_watcher" ] ; then
+    # Nobody tells us, so look often. A pattern without a match stays as it is
+    for _ in {1..5}; do
+      sleep 0.2
+      names=("$unassigned_dir"/unmounting_*)
+      [ "${names[*]}" = "$unassigned_markers" ] || break
+    done
+    unassigned_markers=${names[*]}
+    return
+  fi
+  while (( SECONDS < end )) ; do
+    read -r -t 5 -u "$unassigned_events" name
+    status=$?
+    [[ "$name" == unmounting_* ]] && return
+    if (( status > 0 && status <= 128 )) ; then
+      # It has ended, start another
+      exec {unassigned_events}<&-
+      unassigned_watcher=""
+      sleep 1
+      return
+    fi
+  done
+}
+
 ##################################### Start ########################################
 
 echo $$ > "$pid_file"
@@ -715,7 +1009,8 @@ rm -rf "$state_dir"
 rm -f "$status_file"
 mkdir -p "$state_dir"
 
-find_folders "$timeout_reading" "${mounts[@]}"
+folders=()
+(( ${#mounts[@]} )) && find_folders "$timeout_reading" "${mounts[@]}"
 if (( count_folders )) ; then
   folder_names="${#folders[@]} folders"
 else
@@ -730,7 +1025,11 @@ else
   report "Arguments: $given"
   for setting in "${settings[@]}"; do report "Setting $setting"; done
 fi
-report "Caching on ${mounts[*]}: $folder_names"
+for path in "${skip_mounts[@]}"; do
+  # A drive may be connected later
+  [[ "$path" == /mnt/disks/* ]] || mountpoint -q "$path" || report "'$path' cannot be left out, it is not mounted"
+done
+(( ${#mounts[@]} )) && report "Caching on ${mounts[*]}: $folder_names"
 for pattern in "${include_array[@]}"; do
   matched=0
   for folder in "${folders[@]}"; do
@@ -755,16 +1054,22 @@ supervise() {
     keep_cached "$mount" ${devices_of[$mount]} 8> "$state_dir/lock" &
     workers+=($!)
   done
-  if (( scan_user_shares )) ; then
+  if (( scan_user_shares && ${#mounts[@]} )) ; then
     keep_user_shares_cached 8> "$state_dir/lock" &
     workers+=($!)
   fi
   while [ -f "$pid_file" ]; do
     limit_log
-    sleep 5
+    if (( scan_unassigned )) ; then
+      follow_unassigned
+      wait_for_unassigned
+    else
+      sleep 5
+    fi
   done
+  [ -n "$unassigned_watcher" ] && kill "$unassigned_watcher"
   # Only when someone removed the lock file, -q kills us
-  wait "${workers[@]}"
+  wait "${workers[@]}" "${unassigned_workers[@]}"
   note "All workers have ended"
   clean_up
 }

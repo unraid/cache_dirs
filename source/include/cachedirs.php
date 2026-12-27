@@ -21,6 +21,7 @@
 const CACHEDIRS_SKIP    = ['appdata', 'system', '.Recycle.Bin'];
 const CACHEDIRS_FLASH   = '/boot/config/plugins/dynamix.cache.dirs/dynamix.cache.dirs.cfg';
 const CACHEDIRS_DEFAULT = __DIR__.'/../default.cfg';
+const CACHEDIRS_DOCKER  = '/boot/config/docker.cfg';
 const CACHEDIRS_DISKS   = '/var/local/emhttp/disks.ini';
 
 /* Mounted array disks and pools holding at least one hard disk, with their devices.
@@ -65,6 +66,40 @@ function cachedirs_mounts(array $disks, bool $mounted = true, bool $flash = fals
 	return $mounts;
 }
 
+/* The disks behind a block device: /dev/sdb1 is on sdb, an encrypted one on what it is made from.
+ * An image is a file on some other disk, so there is no disk of its own. The tests have only images. */
+function cachedirs_disks_behind(string $name): array {
+	$path = realpath("/sys/class/block/$name");
+	if ($name === '' || !$path) return [];
+	if ($parts = glob("$path/slaves/*")) return array_merge(...array_map(fn($part) => cachedirs_disks_behind(basename($part)), $parts));
+	if (is_file("$path/partition")) return [basename(dirname($path))];
+	return is_dir("$path/loop") && !getenv('CACHE_DIRS_TEST_LOOP') ? [] : [$name];
+}
+
+/* The drives that Unassigned Devices has mounted, with their disks. $table is /proc/mounts.
+ * Network shares and images are left out. */
+function cachedirs_unassigned(string $table): array {
+	$mounts = [];
+	foreach (explode("\n", $table) as $line) {
+		[$source, $mount, $type] = array_map('stripcslashes', explode(' ', $line)) + ['', '', ''];
+		if (!preg_match('#^/mnt/disks/[^/"[:cntrl:]]+$#', $mount)) continue;
+		unset($mounts[$mount]);
+		$names = [];
+		if ($type === 'zfs') {
+			exec('zpool list -vHLP '.escapeshellarg(explode('/', $source)[0]).' 2>/dev/null', $list);
+			foreach (preg_grep('#^\s+/dev/#', $list) as $member) $names[] = basename(strtok(trim($member), "\t "));
+			$list = [];
+		} elseif (strncmp($source, '/dev/', 5) === 0) {
+			$names[] = basename(realpath($source) ?: $source);
+			/* All members, when there are several. */
+			if ($type === 'btrfs') foreach (glob("/sys/fs/btrfs/*/devices/$names[0]") as $member) $names = array_map('basename', glob(dirname($member).'/*'));
+		}
+		$disks = array_unique(array_merge([], ...array_map('cachedirs_disks_behind', $names)));
+		if ($disks) $mounts[$mount] = array_values($disks);
+	}
+	return $mounts;
+}
+
 /* Names of all mounted pools. */
 function cachedirs_pools(array $disks): array {
 	$names = [];
@@ -83,15 +118,54 @@ function cachedirs_storage(array $cfg): array {
 	return [$mode === '-f', $mode === 'pools' ? cachedirs_selected($cfg, 'pools') : null];
 }
 
-/* Top level folders on the given mounts. */
-function cachedirs_folders(array $mounts): array {
+/* Where Docker keeps the data of the containers: the path from its settings, and the name of the
+ * top level folder. That one also holds other things when the path is longer, then $own is false. */
+function cachedirs_appdata(string $file = CACHEDIRS_DOCKER): array {
+	$docker = @parse_ini_file($file, false, INI_SCANNER_RAW) ?: [];
+	$path = rtrim(trim($docker['DOCKER_APP_CONFIG_PATH'] ?? ''), '/');
+	/* Not one of the places for drives and shares from elsewhere. */
+	if (!preg_match('#^/mnt/(?!(?:disks|remotes|rootshare|addons)/)[^/]+/([^/]+)(/.*)?$#', $path, $part)) return ['', 'appdata', true];
+	return [$path, $part[1], !isset($part[2])];
+}
+
+/* Where Docker keeps its images when that is a folder, or nothing when it is an image file.
+ * It can have a whole pool to itself. */
+function cachedirs_docker_folder(string $file = CACHEDIRS_DOCKER): string {
+	$docker = @parse_ini_file($file, false, INI_SCANNER_RAW) ?: [];
+	$path = rtrim(trim($docker['DOCKER_IMAGE_FILE'] ?? ''), '/');
+	return ($docker['DOCKER_IMAGE_TYPE'] ?? '') === 'folder' && preg_match('#^/mnt/(?!(?:user0?|disks)$|(?:remotes|rootshare|addons)(?:/|$))[^/]#', $path) ? $path : '';
+}
+
+/* For the settings page. The label of a row is not tied to its field, so each field gets its name
+   for screen readers. An on/off switch. A browser sends nothing for a box without a tick, then the
+   hidden value counts. It sends neither of them when the switch is disabled, so what was saved stays. */
+function cachedirs_switch($cfg, $name, $label, $on, $off, $disabled = false) {
+	$disabled = $disabled ? ' disabled' : '';
+	$checked = ($cfg[$name] ?? '') === $on ? ' checked' : '';
+	return "<input type=\"hidden\" name=\"$name\" value=\"$off\"$disabled><input type=\"checkbox\" role=\"switch\" class=\"cd-switch\" name=\"$name\" value=\"$on\" aria-label=\"$label\"$checked$disabled>";
+}
+
+/* Folders that are left out unless someone asks for them. */
+function cachedirs_skipped(array $cfg, array $appdata): array {
+	[, $folder, $own] = $appdata;
+	if (($cfg['appdata'] ?? '') === '1') return array_values(array_diff(CACHEDIRS_SKIP, [$folder]));
+	return array_values(array_unique(array_merge(CACHEDIRS_SKIP, $own ? [$folder] : [])));
+}
+
+/* The same, but a folder that was selected is never left out. */
+function cachedirs_left_out(array $cfg, array $appdata): array {
+	return array_values(array_diff(cachedirs_skipped($cfg, $appdata), cachedirs_selected($cfg)));
+}
+
+/* Top level folders on the given mounts to choose from. */
+function cachedirs_folders(array $mounts, array $hidden = CACHEDIRS_SKIP): array {
 	$folders = [];
 	foreach ($mounts as $mount) {
 		foreach (@scandir($mount) ?: [] as $name) {
 			if ($name !== '.' && $name !== '..' && is_dir("$mount/$name") && !is_link("$mount/$name")) $folders[$name] = true;
 		}
 	}
-	$folders = array_diff(array_map('strval', array_keys($folders)), CACHEDIRS_SKIP);
+	$folders = array_diff(array_map('strval', array_keys($folders)), $hidden);
 	natcasesort($folders);
 	return array_values($folders);
 }
@@ -148,11 +222,11 @@ function cachedirs_check_other(array $words): void {
 		if (!preg_match('/^-[^-]/', $word)) throw new InvalidArgumentException("User defined options: unexpected '$word'");
 		for ($j = 1; $j < strlen($word); $j++) {
 			$flag = $word[$j];
-			if (strpos('acdDeilmMoptUWXYZ', $flag) !== false) {
+			if (strpos('acdDeEilmMnoptUWXYZ', $flag) !== false) {
 				if ($j === strlen($word) - 1 && !isset($words[++$i])) throw new InvalidArgumentException("User defined options: -$flag needs a value");
 				break;
 			}
-			if (strpos('BbfSsTuvwz', $flag) === false) throw new InvalidArgumentException("User defined options: -$flag cannot be used here");
+			if (strpos('BbfHISsTuvwxz', $flag) === false) throw new InvalidArgumentException("User defined options: -$flag cannot be used here");
 		}
 	}
 }
@@ -164,18 +238,28 @@ function cachedirs_number(array $cfg, string $key, string $label): ?int {
 	return (int)$value;
 }
 
+function cachedirs_pressure(int $value): int {
+	return max(1, min(100, $value));
+}
+
 /* Translate the saved settings to cache_dirs arguments. */
-function cachedirs_args(array $cfg): array {
+function cachedirs_args(array $cfg, ?array $appdata = null, ?string $docker = null): array {
+	$appdata ??= cachedirs_appdata();
+	$docker ??= cachedirs_docker_folder();
 	$args = ['-z', '-l', ($cfg['log'] ?? '') === 'on' ? 'on' : 'off'];
 	if (($cfg['suspend'] ?? '') === '-S') $args[] = '-S';
 	if (($cfg['shares'] ?? '') === '-u') $args[] = '-u';
+	if (($cfg['skipHidden'] ?? '-H') === '-H') $args[] = '-H';
+	if (($cfg['viewFiles'] ?? '-I') === '-I') $args[] = '-I';
+	if (($cfg['unassigned'] ?? '') === '-x') $args[] = '-x';
 	[$flash, $pools] = cachedirs_storage($cfg);
 	if ($flash) $args[] = '-f';
 	/* An empty name stands for no pool at all. */
 	if ($pools !== null) foreach ($pools ?: [''] as $pool) array_push($args, '-o', $pool);
 
 	$pressure = cachedirs_number($cfg, 'cachePressure', 'Cache pressure');
-	if ($pressure !== null) array_push($args, '-p', (string)$pressure);
+	/* The page has a slider for it. Earlier versions also accepted 0, which can crash the system. */
+	if ($pressure !== null) array_push($args, '-p', (string)cachedirs_pressure($pressure));
 	$interval = cachedirs_number($cfg, 'maximum', 'Seconds between scans');
 	if ($interval !== null) array_push($args, '-M', (string)$interval);
 
@@ -195,11 +279,16 @@ function cachedirs_args(array $cfg): array {
 
 	$folders = cachedirs_selected($cfg);
 	if ($folders) {
+		if (($cfg['appdata'] ?? '') === '1') $folders = array_unique(array_merge($folders, [$appdata[1]]));
 		foreach ($folders as $folder) array_push($args, '-i', cachedirs_literal($folder));
-	} else {
-		/* No selection means every folder, including those created later. */
-		foreach (CACHEDIRS_SKIP as $folder) array_push($args, '-e', $folder);
 	}
+	/* No selection means every folder, including those created later. With one these are left out
+	   anyway, but not on unassigned drives. Do not use -e then, it goes before an -i entered by hand. */
+	foreach (cachedirs_left_out($cfg, $appdata) as $folder) array_push($args, $folders ? '-n' : '-e', cachedirs_literal($folder));
+
+	/* Deeper than a top level folder, it is left out without what is around it. */
+	if (!$appdata[2] && ($cfg['appdata'] ?? '') !== '1') array_push($args, '-E', $appdata[0]);
+	if ($docker !== '' && ($cfg['skipDocker'] ?? '1') === '1') array_push($args, '-E', $docker);
 
 	$other = cachedirs_split($cfg['other'] ?? '');
 	cachedirs_check_other($other);
@@ -232,11 +321,14 @@ if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
 			$storage = in_array('saved', $argv, true) ? cachedirs_storage(cachedirs_config()) : [in_array('flash', $argv, true), $pools ?: null];
 			foreach (cachedirs_mounts($disks, false, ...$storage) as $mount => $devices) echo $mount, "\t", implode(' ', $devices), "\n";
 			break;
+		case 'unassigned':
+			foreach (cachedirs_unassigned(file_get_contents('/proc/mounts')) as $mount => $devices) echo $mount, "\t", implode(' ', $devices), "\n";
+			break;
 		case 'args':
 			foreach (cachedirs_args(cachedirs_config()) as $arg) echo $arg, "\0";
 			break;
 		default:
-			throw new InvalidArgumentException('Usage: cachedirs.php mounts|args');
+			throw new InvalidArgumentException('Usage: cachedirs.php mounts|unassigned|args');
 		}
 	} catch (InvalidArgumentException $e) {
 		fwrite(STDERR, $e->getMessage()."\n");

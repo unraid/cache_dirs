@@ -52,7 +52,7 @@ settings() {
 }
 cleanup() {
 	$rc stop &>/dev/null
-	umount /mnt/disk1 /mnt/disk2 /mnt/fast /mnt/tank 2>/dev/null
+	umount /mnt/disks/* /mnt/disk1 /mnt/disk2 /mnt/fast /mnt/tank 2>/dev/null
 	local loop
 	for loop in "${loops[@]}"; do losetup -d "$loop"; done
 	rm -rf "$work"
@@ -268,6 +268,98 @@ check "scans with it" within 10 cached disk1
 check "excludes a folder with a space" state disk1 folders 2
 check "and leaves out what the filter says" state disk1 entries 2
 $rc stop
+mkdir -p /mnt/disk1/Music/.hidden/deep /mnt/disk1/.top/deep
+touch /mnt/disk1/Music/.hidden/deep/file{1..5} /mnt/disk1/Music/.file
+settings service=1 log=on adaptive=0 maximum=1 skipHidden=
+$rc start
+# 909, New share, 7 for .hidden, .file, and 2 for .top
+check "caches hidden folders" within 10 state disk1 entries 920
+check "at the top too" state disk1 folders 4
+$rc stop
+settings service=1 log=on adaptive=0 maximum=1 skipHidden=-H
+$rc start
+# 909, New share, .hidden itself and .file
+check "leaves out hidden folders, but no hidden files" within 10 state disk1 entries 912
+check "also at the top" state disk1 folders 3
+$rc stop
+settings service=1 log=on adaptive=0 maximum=1 skipHidden=-H "other=-a '-noleaf -name \"x\" -prune -o -print'"
+$rc start
+check "together with a filter" within 10 state disk1 entries 310
+$rc stop
+mkdir -p /mnt/disk1/.top/.inner/deep
+settings service=1 log=on adaptive=0 maximum=1 skipHidden=-H include=.top
+$rc start
+# .top, deep and .inner, but not what is in .inner
+check "caches a hidden folder that was chosen" within 10 state disk1 entries 3
+$rc stop
+rm -r /mnt/disk1/Music/.hidden /mnt/disk1/Music/.file /mnt/disk1/.top
+view="/mnt/disk1/My Movies/a/.DS_Store" large=/mnt/disk1/Music/x/folder.jpg
+echo view >"$view"
+dd if=/dev/zero of=$large bs=1M count=2 2>/dev/null
+mkfifo /mnt/disk1/Music/desktop.ini
+sync
+# usage: forget file: drop its contents from memory
+forget() { dd of="$1" oflag=nocache conv=notrunc,fdatasync count=0 2>/dev/null; }
+in_memory() { [ "$(fincore -b -n -r -o RES "$1")" != 0 ]; }
+forget "$view"
+forget $large
+check "a file can be dropped from memory" not in_memory "$view"
+settings service=1 log=on adaptive=0 maximum=1
+$rc start
+check "keeps small files of a folder view in memory" within 15 in_memory "$view"
+check "says so" within 5 logged "disk1: also keeping 1 small files"
+check "but no large ones" not in_memory $large
+check "counts both" within 5 state disk1 view_files 2
+check "and which are in memory" state disk1 view_files_cached 1
+check "shows it on the settings page" page_says "1 in memory, 1 not"
+forget "$view"
+check "notices when one is dropped" within 5 state disk1 view_files_cached 0
+check "and goes on" within 10 cached disk1
+$rc stop
+forget "$view"
+export CACHE_DIRS_VIEW_PAUSE=2
+$rc start
+check "reads them again" within 15 in_memory "$view"
+sleep 4
+check "is content while they stay in memory" not logged "did not stay in memory"
+while :; do forget "$view"; sleep 0.2; done &
+other=$!
+check "backs off when they do not, so that the disk can sleep" within 20 logged "disk1: small files.*next look in 8 s"
+spundown 1
+sleep 10
+spundown 0
+check "even more when it wakes up" within 20 logged "disk1: small files.*next look in 32 s"
+check "because a look at a sleeping disk tells nothing" test "$(grep -c "next look in" /var/log/cache_dirs.log)" = 2
+check "which is no cache miss" cached disk1
+kill $other
+$rc stop
+unset CACHE_DIRS_VIEW_PAUSE
+forget "$view"
+spundown 1
+$rc start
+check "still scans a sleeping disk that is in memory" within 10 cached disk1
+sleep 4
+check "does not wake it for small files" not in_memory "$view"
+check "but counts them" state disk1 view_files_cached 0
+$rc stop
+cat "$view" >/dev/null
+$rc start
+check "but uses those in memory again" within 15 logged "disk1: also keeping 1 small files"
+$rc stop
+spundown 0
+settings service=1 log=on adaptive=0 maximum=1 viewFiles=
+forget "$view"
+$rc start
+within 10 cached disk1
+sleep 4
+check "reads no small files when that is off" not in_memory "$view"
+check "and shows none" not page_says "Folder view files"
+$rc stop
+rm "$view" $large /mnt/disk1/Music/desktop.ini
+settings service=1 log=on "other=-p 0"
+$rc start
+check "never sets a cache pressure of 0" grep -qx 1 $pressure
+$rc stop
 settings service=1 "other=-a '-delete'"
 check "refuses -delete" not $rc start
 check "tells why" grep -q '^error=' $status
@@ -368,6 +460,199 @@ wait $other
 settings service=0
 $rc start
 check "disabled does not start" not running
+
+printf 'DOCKER_APP_CONFIG_PATH="/mnt/user/appdata/"\n' >/boot/config/docker.cfg
+settings service=1 log=on maximum=1 appdata=1
+$rc start
+check "caches appdata when asked to" logged "Caching on .*[ ,]appdata"
+check "with everything in it" within 15 cached disk1
+$rc stop
+settings service=1 log=on maximum=1 appdata=1 include=Music
+$rc start
+check "also with selected folders" logged "Caching on .*: Music,appdata$"
+$rc stop
+# The name has characters that mean something in a pattern
+mkdir -p "/mnt/disk1/Music/im.age+[1]/layers/"{1..20} "/mnt/disk1/Music/imXage+[1]/kept" "/mnt/disk1/Music/x/Music/im.age+[1]/kept"
+printf 'DOCKER_IMAGE_TYPE="folder"\nDOCKER_IMAGE_FILE="/mnt/user/Music/im.age+[1]"\n' >/boot/config/docker.cfg
+settings service=1 log=on adaptive=0 maximum=1 include=Music skipDocker=
+$rc start
+within 15 cached disk1
+all=$(sed -n 's/^entries="\(.*\)"/\1/p' /var/run/cache_dirs/disk1.ini)
+$rc stop
+settings service=1 log=on adaptive=0 maximum=1 include=Music
+$rc start
+check "skips the folder with the Docker image, and only that" within 15 state disk1 entries $((all - 21))
+$rc stop
+settings service=1 log=on adaptive=0 maximum=1 include=Music "other=-E '/mnt/disk1/Music'"
+$rc start
+check "can skip a top level folder" within 15 state disk1 entries 1
+$rc stop
+settings service=1 "other=-E /mnt/user"
+check "refuses to skip all shares" not $rc start
+settings service=1 "other=-E /mnt/remotes/x"
+check "nor what is not on a scanned disk" not $rc start
+settings service=1 log=on maximum=1 include=Music "other=-i appdata -E /mnt/disk9"
+$rc start
+check "reports a disk that is not there" logged "'/mnt/disk9' cannot be left out"
+check "caches a folder added by hand" logged "Caching on .*: Music,appdata$"
+$rc stop
+settings service=1 log=on maximum=1 "other=-E /mnt/disk1/"
+$rc start
+check "can leave out a whole disk" within 15 cached disk2
+check "and only that" not test -e /var/run/cache_dirs/disk1.ini
+$rc stop
+mkdir -p /mnt/disk1/Music/apps/{1..20}
+printf 'DOCKER_APP_CONFIG_PATH="/mnt/user/Music/apps/"\n' >/boot/config/docker.cfg
+settings service=1 log=on adaptive=0 maximum=1 include=Music
+$rc start
+within 15 cached disk1
+some=$(sed -n 's/^entries="\(.*\)"/\1/p' /var/run/cache_dirs/disk1.ini)
+$rc stop
+settings service=1 log=on adaptive=0 maximum=1 include=Music appdata=1
+$rc start
+check "leaves out appdata deeper in a folder unless asked to" within 15 state disk1 entries $((some + 20))
+$rc stop
+rm -r /mnt/disk1/Music/apps
+rm -r /boot/config/docker.cfg /mnt/disk1/Music/im* /mnt/disk1/Music/x/Music
+
+echo "== unassigned drives"
+usb=/mnt/disks/USB_Stick
+devs_ini=/var/local/emhttp/devs.ini
+row() { test -e "/var/run/cache_dirs/disks:USB_Stick.ini"; }
+export CACHE_DIRS_TEST_LOOP=1
+# A label that would run a command, if the shell ever looks at it again. And it begins like the other.
+other_usb='/mnt/disks/USB_Stick.$(touch label_ran)'
+other_row() { test -e "/var/run/cache_dirs/disks:${other_usb##*/}.ini"; }
+mkdir -p $usb "$other_usb" /var/state/unassigned.devices
+truncate -s 400M "$work/usb.img"
+usb_loop=$(losetup -f --show "$work/usb.img")
+loops+=("$usb_loop")
+mkfs.ext4 -q -E lazy_itable_init=0,lazy_journal_init=0 "$usb_loop"
+marker=/var/state/unassigned.devices/unmounting_${usb_loop#/dev/}.state
+usb_mount() { mount -o relatime,nosuid "$usb_loop" $usb; }
+usb_mount
+rmdir $usb/lost+found
+mkdir -p $usb/appdata/x $usb/Films/{1..300} $usb/Films/1/2/3/4/5 $usb/.Trashes/{1..9}
+touch -a -d "3 days ago" $usb/Films
+read_at=$(stat -c %X $usb/Films)
+settings service=1 log=on maximum=1
+$rc start
+check "scans the array" within 15 cached disk1
+sleep 6
+check "but no unassigned drive unless asked to" not row
+$rc stop
+umount $usb
+settings service=1 log=on maximum=1 unassigned=-x include=Music
+$rc start
+check "starts without an unassigned drive" within 15 cached disk1
+usb_mount
+check "finds one that is mounted later" within 15 cached disks:USB_Stick
+check "with all levels" within 30 state disks:USB_Stick depth 9999
+check "and all folders but the hidden ones" state disks:USB_Stick entries 305
+check "shows it on the settings page" page_says "disks/USB_Stick"
+check "records no access times" test "$(stat -c %X $usb/Films)" = "$read_at"
+check "and keeps the other mount options" grep -q " $usb ext4 rw,nosuid,noatime" /proc/mounts
+umount $usb
+check "notices that it is gone" within 15 not row
+check "and goes on without it" cached disk1
+$rc stop
+usb_mount
+printf '["dev1"]\nname="dev1"\ndevice="%s"\nspundown="1"\n' "${usb_loop#/dev/}" >$devs_ini
+settings service=1 log=on minDepth=2 maximum=1 unassigned=-x
+$rc start
+check "scans a sleeping one once" within 15 state disks:USB_Stick state waiting
+sleep 4
+check "but adds no level" state disks:USB_Stick depth 2
+sed -i 's/spundown="1"/spundown="0"/' $devs_ini
+check "until it wakes up" within 15 not state disks:USB_Stick depth 2
+$rc stop
+# It has a folder open for a minute
+find_with "[[ \"\$*\" == */mnt/disks/* ]] || exec /usr/bin/find \"\$@\"
+cd $usb/Films; touch $work/busy; sleep 60"
+settings service=1 log=on maximum=1 unassigned=-x
+PATH="$work:$PATH" $rc start
+check "scans it" within 15 test -e "$work/busy"
+check "which is in the way of unmounting" not umount $usb 2>/dev/null
+sleep 2
+touch $marker
+asked=${EPOCHREALTIME/[.,]/}
+until umount $usb 2>/dev/null || ((${EPOCHREALTIME/[.,]/} - asked > 2000000)); do sleep 0.002; done
+took=$(((${EPOCHREALTIME/[.,]/} - asked) / 1000))
+check "lets go right before it is unmounted, after $took ms" test $took -lt 250
+sleep 0.5
+check "without a trace" not row
+usb_mount
+rm $marker "$work/busy"
+check "goes on when that is over" within 15 test -e "$work/busy"
+check "and all the time with the others" cached disk1
+check "stops with an unassigned drive" $rc stop
+check "completely" not pgrep -f "inotifywait.*unassigned.devices"
+truncate -s 400M "$work/other.img"
+other_loop=$(losetup -f --show "$work/other.img")
+loops+=("$other_loop")
+mkfs.ext4 -q "$other_loop"
+mount "$other_loop" "$other_usb"
+settings service=1 log=on maximum=1 unassigned=-x
+$rc start
+check "scans two of them" within 15 cached "disks:${other_usb##*/}"
+check "both" within 15 cached disks:USB_Stick
+touch "/var/state/unassigned.devices/unmounting_${other_loop#/dev/}.state"
+check "lets go of one" within 2 not other_row
+sleep 6
+check "but not of the other" not logged "USB_Stick: no longer"
+check "nor starts it again too early" not other_row
+check "runs nothing that is in a label" not test -e "/proc/$(cat /var/lock/cache_dirs.LCK)/cwd/label_ran"
+touch /var/state/unassigned.devices/unmounting_backup.state
+check "lets go of all when it is not clear which" within 2 not row
+rm /var/state/unassigned.devices/unmounting_*
+check "and scans both again" within 15 cached "disks:${other_usb##*/}"
+within 15 cached disks:USB_Stick
+within 15 test -e "/var/run/cache_dirs/disks:${other_usb##*/}.files"
+touch $marker
+check "lets go of the other one" within 2 not row
+check "and keeps what it knows of the first" test -e "/var/run/cache_dirs/disks:${other_usb##*/}.files"
+rm $marker
+$rc stop
+settings service=1 log=on maximum=1 unassigned=-x "other=-E '$other_usb'"
+$rc start
+check "can leave out a drive" within 15 cached disks:USB_Stick
+check "just that" not other_row
+$rc stop
+umount "$other_usb"
+# Without the tool that waits for a marker, and before there ever was one
+rm -r /var/state/unassigned.devices
+mkdir "$work/bin"
+for folder in ${PATH//:/ }; do ln -s "$folder"/* "$work/bin/" 2>/dev/null; done
+rm -f "$work/bin/inotifywait"
+settings service=1 log=on maximum=1 unassigned=-x
+PATH="$work/bin" $rc start
+check "there is no inotifywait" not grep -qz "^PATH=.*:" "/proc/$(cat /var/lock/cache_dirs.LCK)/environ"
+check "needs no inotifywait" within 15 cached disks:USB_Stick
+mkdir /var/state/unassigned.devices
+touch $marker
+asked=${EPOCHREALTIME/[.,]/}
+until ! row || ((${EPOCHREALTIME/[.,]/} - asked > 5000000)); do sleep 0.01; done
+took=$(((${EPOCHREALTIME/[.,]/} - asked) / 1000))
+check "lets go almost as fast, after $took ms" test $took -lt 600
+rm $marker
+check "and comes back" within 15 cached disks:USB_Stick
+check "without it all the time" not pgrep -f "inotifywait.*unassigned.devices"
+$rc stop
+umount $usb
+cp /var/local/emhttp/disks.ini "$work/disks.ini"
+: >/var/local/emhttp/disks.ini
+settings service=1 log=on maximum=1 unassigned=-x
+$rc start
+check "waits for a drive when there is no other disk" within 10 page_says "Waiting for an unassigned drive"
+usb_mount
+check "and then caches it" within 15 page_says "disks/USB_Stick"
+$rc stop
+umount $usb
+unset CACHE_DIRS_TEST_LOOP
+usb_mount
+check "takes no image for a drive" test -z "$(php $plugin/include/cachedirs.php unassigned)"
+umount $usb
+cp "$work/disks.ini" /var/local/emhttp/disks.ini
 
 echo "== trouble"
 settings service=1 log=on adaptive=0 maximum=1

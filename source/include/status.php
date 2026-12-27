@@ -29,10 +29,21 @@ function cachedirs_message(string $icon, string $color, string $html): string {
 	return "<p class=\"cd-message\"><i class=\"fa fa-fw $icon $color\"></i> $html</p>";
 }
 
-function cachedirs_row(array $scan): string {
+/* Files like .DS_Store, see the setting. Nothing is known before the first look at them. */
+function cachedirs_view_files(array $scan): string {
+	$found = $scan['view_files'] ?? '';
+	$cached = $scan['view_files_cached'] ?? '';
+	if ($found === '') return '-';
+	/* ZFS does not tell. */
+	if ($cached === '') return number_format((int)$found).' '._('found');
+	$text = number_format((int)$cached).' '._('in memory');
+	return $found > $cached ? $text.', '.number_format($found - $cached).' '._('not') : $text;
+}
+
+function cachedirs_row(array $scan, bool $view_files): string {
 	$states = [
 		'cached'  => ['fa-check-circle', 'green-text',  _('In memory')],
-		'reading' => ['fa-refresh',      'orange-text', _('Reading from disk')],
+		'reading' => ['fa-refresh',      'orange-text', _('Loading into memory')],
 		'slow'    => ['fa-hourglass-half', 'orange-text', _('Not finished, taking more time')],
 		'waiting' => ['fa-moon-o',       'orange-text', _('Incomplete, waiting until the disk is awake')],
 		'paused'  => ['fa-pause-circle', 'orange-text', _('Paused for the mover')],
@@ -44,10 +55,11 @@ function cachedirs_row(array $scan): string {
 		[$icon, $color, $text] = ['fa-warning', 'orange-text', _('Some could not be read').': '.htmlspecialchars($problem)];
 	}
 	$levels = $scan['depth'] == 9999 ? _('All') : htmlspecialchars($scan['depth']);
-	return '<tr><td>'.htmlspecialchars(basename($scan['mount'])).'</td>'
+	return '<tr><td>'.htmlspecialchars(substr($scan['mount'], strlen('/mnt/'))).'</td>'
 		."<td class=\"cd-state\"><i class=\"fa fa-fw $icon $color\"></i> $text</td>"
 		.'<td class="cd-number">'.$levels.'</td>'
 		.'<td class="cd-number">'.number_format((int)$scan['entries']).'</td>'
+		.($view_files ? '<td class="cd-number">'.cachedirs_view_files($scan).'</td>' : '')
 		.'<td class="cd-number cd-last">'.number_format($scan['milliseconds'] / 1000, 2).' s</td></tr>';
 }
 
@@ -63,16 +75,19 @@ function cachedirs_status(): string {
 	if (isset($status['message'])) return cachedirs_message('fa-info-circle', '', htmlspecialchars($status['message']));
 	$scans = cachedirs_scans();
 	if (!$scans) {
-		if (exec('pgrep -f "scripts/cache_dirs -z"')) return cachedirs_message('fa-refresh', 'orange-text', _('First scan is running'));
+		/* From the start of the line, or it may find the shell that runs pgrep. */
+		if (exec('pgrep -f "^[^ ]*bash [^ ]*/scripts/cache_dirs -z"')) return cachedirs_message('fa-refresh', 'orange-text', _('First scan is running'));
 		$var = @parse_ini_file('/var/local/emhttp/var.ini', false, INI_SCANNER_RAW) ?: [];
 		/* In maintenance mode, and while the array starts or stops, it is right that nothing runs. */
 		return ($var['fsState'] ?? '') === 'Started' && ($var['startMode'] ?? '') === 'Normal'
 			? cachedirs_message('fa-warning', 'orange-text', _('Not running, although the array is started. The system log may tell why.'))
 			: cachedirs_message('fa-stop-circle', '', _('Not running. It starts together with the array.'));
 	}
+	$view_files = ($cfg['viewFiles'] ?? '-I') === '-I';
 	return '<table class="unraid cd-status"><thead><tr><td>'._('Storage').'</td><td class="cd-state">'._('State').'</td><td class="cd-number">'._('Levels')
-		.'</td><td class="cd-number">'._('Files and folders').'</td><td class="cd-number cd-last">'._('Last scan').'</td></tr></thead><tbody>'
-		.implode('', array_map('cachedirs_row', $scans)).'</tbody></table>';
+		.'</td><td class="cd-number">'._('Files and folders').'</td>'
+		.($view_files ? '<td class="cd-number">'._('Folder view files').'</td>' : '').'<td class="cd-number cd-last">'._('Last scan').'</td></tr></thead><tbody>'
+		.implode('', array_map(fn($scan) => cachedirs_row($scan, $view_files), $scans)).'</tbody></table>';
 }
 
 echo cachedirs_status();

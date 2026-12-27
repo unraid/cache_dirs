@@ -35,8 +35,12 @@ $cfg = cachedirs_unescape($cfg);
 
 /* Folders on the disks that will be scanned. Keep saved folders that are not there now,
    their disk may be missing or the array stopped. */
-$found    = cachedirs_folders(array_keys(cachedirs_mounts($disks ?? [], true, ...cachedirs_storage($cfg))));
+$appdata  = cachedirs_appdata();
+$docker   = cachedirs_docker_folder();
 $selected = cachedirs_selected($cfg);
+/* There is a switch for appdata, whatever its name is. But show it when it was ticked before. */
+$scanned  = array_diff(array_keys(cachedirs_mounts($disks ?? [], true, ...cachedirs_storage($cfg))), ($cfg['skipDocker'] ?? '1') === '1' ? [$docker] : []);
+$found    = cachedirs_folders($scanned, cachedirs_left_out(['appdata'=>''] + $cfg, $appdata));
 $folders  = array_merge($found, array_diff($selected, $found));
 
 /* The same for pools. */
@@ -58,11 +62,20 @@ function cachedirs_number_input($cfg, $name, $label, $default) {
 	return "<input type=\"number\" name=\"$name\" class=\"narrow\" min=\"0\" max=\"999999999\" value=\"$value\" placeholder=\"$default\" aria-label=\"$label\">";
 }
 
-/* The label of a row is not tied to its field, so each field gets its name for screen readers.
-   An on/off switch. A browser sends nothing for a box without a tick, then the hidden value counts. */
-function cachedirs_switch($cfg, $name, $label, $on, $off) {
-	$checked = ($cfg[$name] ?? '') === $on ? ' checked' : '';
-	return "<input type=\"hidden\" name=\"$name\" value=\"$off\"><input type=\"checkbox\" role=\"switch\" class=\"cd-switch\" name=\"$name\" value=\"$on\" aria-label=\"$label\"$checked>";
+function cachedirs_pressure_slider($cfg, $label) {
+	$value = trim($cfg['cachePressure'] ?? '');
+	$value = ctype_digit($value) ? cachedirs_pressure((int)$value) : 10;
+	return "<input type=\"range\" name=\"cachePressure\" class=\"cd-slider\" min=\"1\" max=\"100\" step=\"1\" value=\"$value\" aria-label=\"$label\" oninput=\"showPressure(this)\"><output class=\"cd-value\">$value</output>";
+}
+
+/* A round button for each choice, the first one counts if the saved value is none of them. */
+function cachedirs_radios($name, $value, $choices) {
+	if (!isset($choices[$value])) $value = array_key_first($choices);
+	$radios = '';
+	foreach ($choices as $choice => $label) {
+		$radios .= "<label><input type=\"radio\" name=\"$name\" value=\"$choice\"".((string)$choice === (string)$value ? ' checked' : '').">$label</label>";
+	}
+	return $radios;
 }
 
 /* A box to tick for each folder or pool. The script of the page collects them. */
@@ -95,9 +108,16 @@ input[type=checkbox].cd-switch{-webkit-appearance:none;appearance:none;position:
 input[type=checkbox].cd-switch::before{content:"";position:absolute;top:.3rem;left:.3rem;width:1.6rem;height:1.6rem;border-radius:50%;background:#fff;transition:transform .15s}
 input[type=checkbox].cd-switch:checked{background:var(--brand-orange,#ff8c2f)}
 input[type=checkbox].cd-switch:checked::before{transform:translateX(1.8rem)}
-input[type=checkbox].cd-switch:focus-visible,.cd-boxes input:focus-visible,#advanced summary:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+input[type=checkbox].cd-switch:disabled{background:var(--gray-500,#808080);opacity:.4;cursor:not-allowed}
+input[type=checkbox].cd-switch:focus-visible,.cd-boxes input:focus-visible,.cd-choice input:focus-visible,#advanced summary:focus-visible{outline:2px solid currentColor;outline-offset:2px}
 .cd-boxes .cd-hint{display:inline}
-#poolList,#folderList{display:block;width:100%}
+.cd-choice{display:flex;flex-direction:column;align-items:flex-start;gap:.8rem;padding:.5rem 0}
+.cd-choice label{display:flex;align-items:center;gap:.8rem;cursor:pointer}
+.cd-choice input[type=radio]{flex:none;width:1.6rem;height:1.6rem;min-height:0;margin:0;accent-color:var(--brand-orange,#ff8c2f)}
+/* Indented, as they belong to the last choice. */
+.cd-slider{flex:none;width:24rem;max-width:80%;margin:0;padding:0;cursor:pointer;accent-color:var(--brand-orange,#ff8c2f)}
+.cd-value{min-width:3ch;font-weight:bold;font-variant-numeric:tabular-nums}
+#poolList,#folderList{display:block;box-sizing:border-box;width:100%;padding-left:2.4rem}
 .cd-boxes{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,16rem),1fr));gap:.6rem 2rem;max-width:80rem;margin-top:1rem}
 .cd-boxes label{cursor:pointer;overflow-wrap:anywhere}
 .cd-boxes input{accent-color:var(--brand-orange,#ff8c2f)}
@@ -124,10 +144,10 @@ function prepareCache(form, submitter) {
 	if (submitter && submitter.name == '#default') return true;
 	/* An empty list stands for all folders. */
 	let include = [];
-	if ($('#folderMode').val() == 'selected') {
+	if ($('#folderMode input:checked').val() == 'selected') {
 		include = ticked('#folderBoxes');
 		if (include.length == 0) {
-			swal({title:"_(Folder Caching)_", text:"_(Select at least one folder)_", type:"error"});
+			swal({title:"_(Folder Caching)_", text:"_(Tick at least one folder)_", type:"error"});
 			return false;
 		}
 	}
@@ -136,25 +156,32 @@ function prepareCache(form, submitter) {
 	form.elements['pools'].value = ticked('#poolBoxes').join(',');
 	return true;
 }
-/* Not named like the fields: in the onchange of a field, their ids hide functions of that name. */
+/* Not named like the fields: in the onclick of a button, their ids hide functions of that name. */
 function showFolderList() {
-	$('#folderList').toggle($('#folderMode').val() == 'selected');
+	$('#folderList').toggle($('#folderMode input:checked').val() == 'selected');
 }
 function showPoolList() {
-	$('#poolList').toggle($('#poolMode').val() == 'pools');
+	$('#poolList').toggle($('#poolMode input:checked').val() == 'pools');
 }
 function tickFolders(on) {
 	$('#folderBoxes input').prop('checked', on).first().trigger('change');
 }
-let lastStatus = '';
+function showPressure(slider) {
+	$(slider).next().val(slider.value);
+	/* Unraid enables Apply when a field changes, but does not know sliders. So tell it with another field. */
+	$(slider.form.elements['other']).trigger('change');
+}
+let lastStatus = '', asking = false;
 function refreshStatus() {
-	if (document.hidden) return;
+	/* One at a time, a busy server may need longer than the interval. */
+	if (document.hidden || asking) return;
+	asking = true;
 	$.get('/plugins/<?=CACHE_DIRS_PLUGIN?>/include/status.php', function(html) {
 		/* Anything without cd- is a login page. And leave alone what did not change, someone may be copying it. */
 		if (html == lastStatus || !html.includes('cd-')) return;
 		lastStatus = html;
 		$('#cachedirs_status').html(html);
-	});
+	}).always(function() { asking = false; });
 }
 $(function() {
 	showFolderList();
@@ -163,7 +190,7 @@ $(function() {
 	document.forms['cache_settings'].addEventListener('invalid', function() {
 		document.getElementById('advanced').open = true;
 	}, true);
-	setInterval(refreshStatus, 5000);
+	setInterval(refreshStatus, 2000);
 	showStatus('cache_dirs');
 });
 </script>
@@ -202,11 +229,9 @@ _(Folder caching)_:
 :end
 
 _(Storage to scan)_:
-: <select name="flash" id="poolMode" aria-label="_(Storage to scan)_" onchange="showPoolList()">
-  <?=mk_option($cfg['flash'] ?? '', "", _("Hard disks"))?>
-  <?=mk_option($cfg['flash'] ?? '', "-f", _("Hard disks and flash storage"))?>
-  <?=mk_option($cfg['flash'] ?? '', "pools", _("Array and chosen pools"))?>
-  </select>
+: <span id="poolMode" class="cd-choice" role="radiogroup" aria-label="_(Storage to scan)_" onchange="showPoolList()">
+  <?=cachedirs_radios('flash', $cfg['flash'] ?? '', ['' => _('Hard disks'), '-f' => _('Hard disks and flash storage'), 'pools' => _('Array and selected pools')])?>
+  </span>
   <span id="poolList"><span id="poolBoxes" class="cd-boxes" role="group" aria-label="_(Pools)_"><?=cachedirs_boxes($pools, $chosen, $mounted, _('not mounted now')) ?: cachedirs_hint(_('There are no pools.'))?></span></span>
 
 :cachedirs_flash_plug:
@@ -214,30 +239,87 @@ _(Storage to scan)_:
 >
 > **Hard disks and flash storage** adds SSD and NVMe devices. They do not spin up, so normally there is nothing to gain. Without disk access such a device can stay in a power saving state for longer.
 >
-> **Array and chosen pools** scans the hard disks of the array, and exactly the pools you choose. This is the way to leave out a pool, or to add just one that has only flash storage. Choose none to scan the array alone.
+> **Array and selected pools** scans the hard disks of the array, and exactly the pools you tick. This is the way to leave out a pool, or to add just one that has only flash storage. Tick none to scan the array alone.
 :end
 
+<?if (is_dir('/usr/local/emhttp/plugins/unassigned.devices') || ($cfg['unassigned'] ?? '') === '-x'):?>
+_(Unassigned drives)_:
+: <?=cachedirs_switch($cfg, 'unassigned', _('Unassigned drives'), '-x', '')?>
+  <?=cachedirs_hint(_('Drives mounted by Unassigned Devices, also those you connect later. Network shares are left out.'))?>
+
+:cachedirs_unassigned_plug:
+> Also caches the drives found in `/mnt/disks`, hard disks as well as flash storage. A drive is picked up within seconds after it is mounted. Folder caching lets go of it right before it is unmounted.
+>
+> What you select under **Included folders** does not count for such a drive. All its folders are cached, except for <?=implode(', ', array_map(fn($name) => '<code>'.htmlspecialchars($name).'</code>', cachedirs_left_out($cfg, $appdata)))?>, and hidden ones if you skip those. ISO and other image files are left out, just like network shares.
+>
+> While a drive is cached, Linux does not record when its files and folders were last read (`noatime`), as for the disks of the array. Otherwise scanning would write to the drive and wake it. This lasts until the drive is unmounted.
+:end
+
+<?endif;?>
 _(Included folders)_:
-: <select id="folderMode" aria-label="_(Included folders)_" onchange="showFolderList()">
-  <?=mk_option($selected ? "selected" : "all", "all", _("All"))?>
-  <?=mk_option($selected ? "selected" : "all", "selected", _("Selected"))?>
-  </select>
-  <span id="folderList"><span class="cd-row"><input type="button" value="_(Tick all)_" onclick="tickFolders(true)"><input type="button" value="_(Tick none)_" onclick="tickFolders(false)"></span><span id="folderBoxes" class="cd-boxes" role="group" aria-label="_(Included folders)_"><?=cachedirs_boxes($folders, $selected ?: $folders, $found, _('not on a scanned disk'))?></span></span>
+: <span id="folderMode" class="cd-choice" role="radiogroup" aria-label="_(Included folders)_" onchange="showFolderList()">
+  <?=cachedirs_radios('#folders', $selected ? 'selected' : 'all', ['all' => _('All folders, including new ones'), 'selected' => _('Only selected folders')])?>
+  </span>
+  <span id="folderList"><span class="cd-row"><input type="button" value="_(All)_" onclick="tickFolders(true)"><input type="button" value="_(None)_" onclick="tickFolders(false)"></span><span id="folderBoxes" class="cd-boxes" role="group" aria-label="_(Included folders)_"><?=cachedirs_boxes($folders, $selected ?: $folders, $found, _('not on a scanned disk'))?></span></span>
 
 :cachedirs_included_folders_plug:
-> **All** caches every top level folder, including folders created later. Only <?=implode(', ', array_map(fn($name) => "`$name`", CACHEDIRS_SKIP))?> are left out.
+> **All folders, including new ones** caches every top level folder, including folders created later. Only <?=implode(', ', array_map(fn($name) => '<code>'.htmlspecialchars($name).'</code>', cachedirs_skipped([], $appdata)))?> are left out. For the data of Docker containers there is a switch below.
 >
-> **Selected** caches just the folders you select. Fewer folders need less memory and are more likely to stay cached. A selected folder marked *not on a scanned disk* is on flash storage only, or its disk is missing. It stays selected and is cached whenever it is found.
+> **Only selected folders** caches just those. Fewer folders need less memory and are more likely to stay cached. A ticked folder marked *not on a scanned disk* is on flash storage only, or its disk is missing. It stays ticked and is cached whenever it is found.
+:end
+
+_(Include appdata)_:
+: <?=cachedirs_switch($cfg, 'appdata', _('Include appdata'), '1', '')?>
+  <?=cachedirs_hint($appdata[0] === '' ? _('The data of Docker containers, in the folder appdata. Often very many small files.') : sprintf(_('The data of Docker containers, in %s according to the Docker settings. Often very many small files.'), '<code>'.htmlspecialchars($appdata[0]).'</code>'))?>
+
+:cachedirs_appdata_plug:
+> Containers keep their settings and databases here. Browsing it gets faster when it is cached, but there can be hundreds of thousands of files that need memory too. If other folders then no longer stay in memory, turn this off.
+>
+> The folder is the *Default appdata storage location* in the Docker settings. If you change it there, folder caching uses the new one from its next start. It is cached on the storage that you chose to scan. This works with all folders as well as with only selected ones. When the location is deeper than a top level folder, the whole top level folder is cached. If you ticked the folder itself above, it is cached even when this is off.
+:end
+
+_(Skip Docker folder)_:
+: <?=cachedirs_switch($cfg, 'skipDocker', _('Skip Docker folder'), '1', '', $docker === '')?>
+  <?=cachedirs_hint($docker === '' ? _('Docker uses an image file now, so there is no folder to skip.') : sprintf(_('Docker keeps its image in the folder %s. It can hold a very large number of files.'), '<code>'.htmlspecialchars($docker).'</code>'))?>
+
+:cachedirs_docker_plug:
+> Docker can store its image, with everything the containers are made from, in a file or as a directory. This switch is only available for a directory. That can have more files than all your shares together, and nobody looks through them. The location and the type are those in the Docker settings. If you change them there, folder caching uses the new ones from its next start.
+>
+> The data of the containers is not in there, see **Include appdata** for that.
+:end
+
+_(Skip hidden folders)_:
+: <?=cachedirs_switch($cfg, 'skipHidden', _('Skip hidden folders'), '-H', '')?>
+  <?=cachedirs_hint(_('Folders with a name that starts with a dot, such as .git or .Recycle.Bin, at every level.'))?>
+
+:cachedirs_hidden_plug:
+> Leaves out what is inside hidden folders. Only one that you ticked above yourself is still cached. Hidden folders often hold very many small files that you never look at, so there is less to keep in memory. Hidden files in other folders are still cached.
+>
+> A program that reads everything, such as a backup, can then wake a disk when it gets to a hidden folder.
+:end
+
+_(Cache folder view files)_:
+: <?=cachedirs_switch($cfg, 'viewFiles', _('Cache folder view files'), '-I', '')?>
+  <?=cachedirs_hint(_('Small files that Finder and Explorer read when they open a folder. Disks are never woken up to read these files. Using a Mac? See the help.'))?>
+
+:cachedirs_view_files_plug:
+> Finder and Explorer keep the view, icon or picture of a folder in small files, and read them when you open it: `.DS_Store`, `desktop.ini`, `Thumbs.db`, and `folder` with the extension jpg, png or ico. If they are in memory too, folders open faster and the disk can stay asleep. Files over 1 MB are left out, and for each disk at most 64 MB is used. A sleeping disk is never woken for them, and if they do not stay in memory, they are read less and less often so that the disk can fall asleep.
+>
+> The table at the top shows how many of these files are in memory, and how many are not. Those are too large, or Linux dropped them and they are read again later. For ZFS it is what was read last, because ZFS does not tell what it has in memory.
+>
+> **Using a Mac?** Finder does not need its `.DS_Store` files on a server. To stop them there, enter this in Terminal on the Mac, then log out and in again:
+>
+> `defaults write com.apple.desktopservices DSDontWriteNetworkStores -bool TRUE`
+>
+> The Mac then does not remember the view of folders on any server. The same command with FALSE turns this off again. More at [Apple](https://support.apple.com/en-us/102064).
 :end
 
 _(Cache pressure)_:
-: <?=cachedirs_number_input($cfg, 'cachePressure', _('Cache pressure'), '10')?>
-  <?=cachedirs_hint(_('A lower number keeps folders in memory longer. Try 1 if disks still wake up, but read the help before you use 0.'))?>
+: <span class="cd-row"><?=cachedirs_pressure_slider($cfg, _('Cache pressure'))?></span>
+  <?=cachedirs_hint(_('A lower number keeps folders in memory longer. The default is 10, Linux itself uses 100.'))?>
 
 :cachedirs_pressure_plug:
-> How eagerly Linux forgets file and folder information when it needs memory (default 10, Linux itself uses 100). If the log often reports reading from disk, try 1. If the system runs out of memory, use a higher value.
->
-> Warning: with 0 Linux never releases this memory, and the system may crash when it runs out. The value found at start is restored when folder caching stops.
+> How eagerly Linux forgets file and folder information when it needs memory. The default is 10, Linux itself uses 100. If disks still wake up, or the log often reports reading from disk, try a lower number. If programs run short of memory, try a higher one. The value found at start is restored when folder caching stops.
 >
 > See 'vfs_cache_pressure' in [kernel.org](https://www.kernel.org/doc/Documentation/sysctl/vm.txt).
 :end
@@ -312,9 +394,9 @@ _(User defined options)_:
 > Refer to the online documentation to use these as needed,
 > or see the cache_dirs script itself located under /usr/local/emhttp/plugins/dynamix.cache.dirs/scripts/cache_dirs
 >
-> Its possible to tell cache_dirs to avoid traversing all directories with a certain name. The following example avoids '.Recycle.Bin' and 'temp' and 'log' folders: 
+> Its possible to tell cache_dirs to avoid traversing all directories with a certain name. The following example avoids 'temp' and 'log' folders: 
 >
-> <span class="strong orange-text">-a '-noleaf -name .Recycle.Bin -prune -o -name log -prune -o -name temp -prune -o -print'</span>
+> <span class="strong orange-text">-a '-noleaf -name log -prune -o -name temp -prune -o -print'</span>
 >
 > Keep the single quotes around the argument to -a. Use double quotes for names inside it, as in <span class="strong orange-text">-a '-noleaf -name "*Old" -prune -o -print'</span>
 >
