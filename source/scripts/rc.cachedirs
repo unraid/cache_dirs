@@ -68,8 +68,7 @@ stop_scanner() {
 # One at a time, so a stop never misses a cache_dirs that is just starting
 exec 9>/var/lock/rc.cachedirs.lock
 if [[ $1 == stop || $1 == restart || $1 == array_start ]]; then
-	# Do not wait for a start that itself waits for a disk, end it. When the array starts, an
-	# earlier start did not find all disks anyway.
+	# Do not wait for a start that itself waits for a disk, end it
 	for _ in {1..60}; do
 		flock -w 1 9 && break
 		"$execute" -q &>/dev/null
@@ -82,10 +81,11 @@ case "$1" in
 	'start')
 		start_scanner ;;
 
-	# When the array starts: emhttp waits for this script, but need not wait for the disks. The
+	# When the array starts. A scanner that runs already may have missed disks mounted since.
+	# emhttp waits for this script, but need not wait for the disks. The
 	# lock stays with the background job, so a stop that follows still finds what it started.
 	'array_start')
-		start_scanner </dev/null &>/dev/null & ;;
+		{ stop_scanner && start_scanner; } </dev/null &>/dev/null & ;;
 
 	'stop')
 		stop_scanner ;;

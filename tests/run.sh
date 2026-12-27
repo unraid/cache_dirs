@@ -324,6 +324,10 @@ sleep 2
 check "the array does not wait for an earlier start either" timeout 5 $plugin/event/disks_mounted
 check "and replaces it" within 15 cached disk1
 check "without an error" not test -e $status
+earlier=$(</var/lock/cache_dirs.LCK)
+$plugin/event/disks_mounted
+check "nor keeps a scanner that may have missed disks" within 15 not grep -qx "$earlier" /var/lock/cache_dirs.LCK
+check "but starts a new one" within 15 cached disk2
 $rc stop
 settings service=0
 $rc start
