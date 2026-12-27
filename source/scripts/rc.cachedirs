@@ -25,7 +25,7 @@ enabled() {
 	grep -q '^service="1"' "$cfg"
 }
 
-start_cache_dirs() {
+start_scanner() {
 	local error list args=()
 	enabled || return 0
 	if running; then
@@ -53,9 +53,9 @@ start_cache_dirs() {
 	fi
 }
 
-stop_cache_dirs() {
+stop_scanner() {
 	local tries
-	# Always execute because cache_dirs uses subprocesses and lock-file, and it may need to clean up
+	# Even when none seems to run: parts of it may be left, and the cache pressure to restore
 	for tries in {1..10}; do
 		"$execute" -q &>/dev/null
 		running || return 0
@@ -79,18 +79,18 @@ fi
 
 case "$1" in
 	'start')
-		start_cache_dirs ;;
+		start_scanner ;;
 
 	# When the array starts: emhttp waits for this script, but need not wait for the disks. The
 	# lock stays with the background job, so a stop that follows still finds what it started.
 	'array_start')
-		start_cache_dirs </dev/null &>/dev/null & ;;
+		start_scanner </dev/null &>/dev/null & ;;
 
 	'stop')
-		stop_cache_dirs ;;
+		stop_scanner ;;
 
 	'restart')
-		stop_cache_dirs && start_cache_dirs ;;
+		stop_scanner && start_scanner ;;
 *)
 	echo "Usage: $(basename "$0") start|array_start|stop|restart"
 	exit 1

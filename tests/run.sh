@@ -346,6 +346,15 @@ check "an unreadable top level folder does not stop the others" within 10 cached
 check "but it is logged" logged "cannot read all folders on /mnt/disk1"
 check "and shown on the settings page" state disk1 problem "cannot read all folders on /mnt/disk1"
 $rc stop
+timeout -s TERM 6 $cache_dirs -F -v -M 1 >"$work/foreground"
+check "prints the log in the foreground" grep -q "disk1: .* in memory" "$work/foreground"
+check "and cleans up when it is stopped" not test -e /var/run/cache_dirs
+check "completely" not running
+$cache_dirs -F -M 1 &
+other=$!
+sleep 3
+$cache_dirs -q >/dev/null
+check "being stopped by another is no error" wait $other
 settings service=1 log=on minimum=0 maximum=0
 $rc start
 check "no pause at all becomes a second" within 10 cached disk1

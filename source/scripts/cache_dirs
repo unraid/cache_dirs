@@ -1,9 +1,7 @@
 #!/bin/bash
-# Using '/bin/bash' instead of '/usr/bin/env bash' means process gets listed in ps and pstree as cache_dirs instead of bash cache_dirs
-####################################################################################
-# cache_dirs
+# Keep this shebang: processes are found by their command line, which starts with /bin/bash
 #
-# Keeps the folders, file names and inodes of hard disks in memory, so that listing a
+# cache_dirs keeps the folders, file names and inodes of hard disks in memory, so that listing a
 # folder needs no disk access and does not spin up a disk.
 #
 # Linux drops this information when it was not used for a while and memory is needed.
@@ -21,15 +19,14 @@
 #
 # Written by Joe L., extended by arberg, dlandon and bergware. Version 3 is a rewrite
 # of the scanner by Lime Technology.
-####################################################################################
 version=3.0.0
-program_name=$(basename "$0")
+self=${0##*/}
 
-run_log="/var/log/cache_dirs.log"
+log_file="/var/log/cache_dirs.log"
 # Written by versions before 3
 old_logs=(/var/log/cache_dirs.csv /var/log/cache_dirs_lost_cache.csv)
 max_log_kb=5120
-lockfile="/var/lock/cache_dirs.LCK"
+pid_file="/var/lock/cache_dirs.LCK"
 state_dir="/var/run/cache_dirs"             # one file for each worker, read by the settings page
 status_file="/var/run/cache_dirs.status"    # why there are no workers
 pressure_file="/var/run/cache_dirs.pressure"
@@ -37,14 +34,14 @@ disks_ini="/var/local/emhttp/disks.ini"
 zip_dir="${CACHE_DIRS_ZIP_DIR:-/boot/logs}"    # the settings page has it made elsewhere, to download it
 helper="/usr/local/emhttp/plugins/dynamix.cache.dirs/include/cachedirs.php"
 
-usage() {
+show_help() {
   cat <<END
 
-Usage: $program_name [options]
-       $program_name -q      = stop the instance running in the background
-       $program_name -V      = print program version
-       $program_name -P      = count the files and folders in each top level folder and exit, uses -d, -i and -e
-       $program_name -L      = generate diagnostics zip-file in /boot/logs and exit
+Usage: $self [options]
+       $self -q      = stop the instance running in the background
+       $self -V      = print program version
+       $self -P      = count the files and folders in each top level folder and exit, uses -d, -i and -e
+       $self -L      = generate diagnostics zip-file in /boot/logs and exit
 
 What to cache:
  -i NAME  =   cache only this top level folder (may be repeated, may be a pattern)
@@ -74,7 +71,7 @@ How often and how long:
 System:
  -p NN    =   set vfs_cache_pressure (default=10). Lower keeps folders in memory longer, 0 never releases them
  -U NN    =   limit the memory of each process to NN KiB (default=50000), 0 sets no limit
- -l on    =   log to $run_log, -l off removes the log
+ -l on    =   log to $log_file, -l off removes the log
  -s       =   log the number of folders instead of their names
  -z       =   log the settings on one line
  -F       =   run in the foreground, with -v print what is logged
@@ -82,10 +79,10 @@ System:
 END
 }
 
-background=yes
-verbose=no
-short_log=no
-concise_log=no
+foreground=0
+print_log=0
+count_folders=0
+one_line=0
 action=start
 include_array=()
 exclude_array=()
@@ -93,8 +90,8 @@ scan_user_shares=0
 mount_args=()
 one_at_a_time=0
 pause_for_mover=1
-commandargs=$*
-args="-noleaf"
+given=$*
+find_options=-noleaf
 unlimited=9999
 min_depth=4
 max_depth=$unlimited
@@ -106,8 +103,8 @@ max_pause=10
 timeout_reading=150
 timeout_busy=30
 timeout_cached=30
-cache_pressure=10
-ulimit_mem=50000
+wanted_pressure=10
+memory_limit=50000
 
 # Seconds until deeper levels are tried again for the first time
 first_retry=3600
@@ -115,59 +112,59 @@ first_retry=3600
 max_misses=3
 forget_misses=3600
 longest_pause=3600
+mover_pause=10
 longest_scan=3600
 # Add no level right after this much was written to a disk (KiB per second). The system itself
 # writes a little all the time. Linux may hold back data for 35 seconds, then write it at once.
 busy_writes=1024
 busy_seconds=40
 
-log() {
-  [ $background = "no" ] && [ $verbose = "yes" ] && echo "$*"
-  [ -f "$run_log" ] && echo "$(date '+%Y.%m.%d %H:%M:%S') $*" >> "$run_log"
+note() {
+  (( foreground && print_log )) && echo "$*"
+  [ -f "$log_file" ] && echo "$(date '+%Y.%m.%d %H:%M:%S') $*" >> "$log_file"
   return 0
 }
 
-syslog() {
-  log "$1"
-  logger -t "$program_name" -- "$1"
+report() {
+  note "$1"
+  logger -t "$self" -- "$1"
 }
 
 fail() {
   echo "error: $1" >&2
-  syslog "ERROR: $1"
+  report "ERROR: $1"
   exit 2
 }
 
 # /var/log is a small RAM disk. Keep one previous part of the log.
 limit_log() {
   local size
-  size=$(stat -c %s "$run_log" 2>/dev/null) || return
+  size=$(stat -c %s "$log_file" 2>/dev/null) || return
   if (( size > max_log_kb * 1024 )); then
-    mv -f "$run_log" "$run_log.1"
-    touch "$run_log"
+    mv -f "$log_file" "$log_file.1"
+    touch "$log_file"
   fi
 }
 
-run_diagnostics() {
+make_report() {
   local work zip
   work=$(mktemp -d /tmp/cache_dirs_diagnostics.XXXXXX) || return 1
   {
     echo "cache_dirs $version on Unraid $(cat /etc/unraid-version 2>/dev/null), kernel $(uname -r)"
-    echo "################## STATUS #######################"
+    echo ; echo "== Status"
     cat "$status_file" "$state_dir"/*.ini 2>/dev/null
     echo "saved settings as arguments: $(php "$helper" args 2>&1 | tr '\0' ' ')"
     echo "vfs_cache_pressure=$(cat /proc/sys/vm/vfs_cache_pressure)"
-    echo "################## MOUNTS #######################"
+    echo ; echo "== What is scanned"
     php "$helper" mounts "${mount_args[@]:-saved}" 2>&1
-    echo "################## PS #######################"
+    echo ; echo "== Processes"
     ps -e -o ppid,pid,pgid,%cpu,%mem,vsz,rss,etime,cputime,ni,args | grep -E 'PPID|cache_dirs|find|mover' | grep -v grep
-    echo "################## MEMORY #######################"
-    free -m
-    grep -E 'Slab|SReclaimable' /proc/meminfo
+    echo ; echo "== Memory"
+    grep -E '^(Mem|Cached|Buffers|Slab|SReclaimable|Swap(Total|Free))' /proc/meminfo
   } > "$work/report.txt"
   cp /boot/config/plugins/dynamix.cache.dirs/dynamix.cache.dirs.cfg "$work/settings.cfg" 2>/dev/null
   grep -h cache_dirs /var/log/syslog > "$work/syslog.txt" 2>/dev/null
-  cp "$run_log" "$run_log.1" "$work" 2>/dev/null
+  cp "$log_file" "$log_file.1" "$work" 2>/dev/null
   mkdir -p "$zip_dir"
   zip="$zip_dir/cache_dirs_diagnostics-$(date +%Y%m%d-%H%M%S).zip"
   if zip -qj "$zip" "$work"/*; then
@@ -180,20 +177,20 @@ run_diagnostics() {
   [ -n "$zip" ]
 }
 
-while getopts "a:p:m:M:c:d:D:e:i:l:o:FfszBbwuvVhqSU:t:W:X:Y:Z:LTP" opt; do
-  case $opt in
-  a ) args="$OPTARG" ;;
+while getopts "a:p:m:M:c:d:D:e:i:l:o:FfszBbwuvVhqSU:t:W:X:Y:Z:LTP" option; do
+  case $option in
+  a ) find_options=$OPTARG ;;
   c ) min_depth="$OPTARG" ;;
   d ) max_depth="$OPTARG" ;;
   D ) fixed_depth="$OPTARG" ;;
   e ) exclude_array+=("$OPTARG") ;;
   f ) mount_args+=(flash) ;;
-  F ) background=no ;;
-  h ) usage; exit 0 ;;
+  F ) foreground=1 ;;
+  h ) show_help; exit 0 ;;
   i ) include_array+=("$OPTARG") ;;
   l ) case "$OPTARG" in
-      on ) touch "$run_log" ;;
-      off ) rm -f "$run_log" "$run_log.1" ;;
+      on ) touch "$log_file" ;;
+      off ) rm -f "$log_file" "$log_file.1" ;;
       * ) echo "error: use -l on, or -l off" >&2 ; exit 2 ;;
       esac
       rm -f "${old_logs[@]}" "${old_logs[@]/%/.1}" ;;
@@ -201,24 +198,24 @@ while getopts "a:p:m:M:c:d:D:e:i:l:o:FfszBbwuvVhqSU:t:W:X:Y:Z:LTP" opt; do
   m ) min_pause="$OPTARG" ;;
   M ) max_pause="$OPTARG" ;;
   o ) mount_args+=("pool=$OPTARG") ;;
-  p ) cache_pressure="$OPTARG" ;;
+  p ) wanted_pressure=$OPTARG ;;
   P ) action=count ;;
   q ) action=stop ;;
-  s ) short_log=yes ;;
+  s ) count_folders=1 ;;
   S ) pause_for_mover=0 ;;
   t ) retry_deeper="$OPTARG" ;;
   T ) one_at_a_time=1 ;;
   u ) scan_user_shares=1 ;;
-  U ) ulimit_mem="$OPTARG" ;;
-  v ) verbose=yes ;;
-  V ) echo "$program_name version: $version"; exit 0 ;;
+  U ) memory_limit=$OPTARG ;;
+  v ) print_log=1 ;;
+  V ) echo "$self version: $version" ; exit ;;
   W ) busy_wait="$OPTARG" ;;
   X ) timeout_reading="$OPTARG" ;;
   Y ) timeout_busy="$OPTARG" ;;
   Z ) timeout_cached="$OPTARG" ;;
-  z ) concise_log=yes ;;
+  z ) one_line=1 ;;
   B|b|w ) ;; # had a meaning long ago
-  \?) usage >&2 ; exit 2 ;;
+  \?) show_help >&2 ; exit 2 ;;
   esac
 done
 
@@ -228,7 +225,7 @@ if [ "$(whoami)" != "root" ] ; then
 fi
 
 if [ $action = "diagnostics" ] ; then
-  run_diagnostics
+  make_report
   exit
 fi
 
@@ -236,14 +233,14 @@ fi
 is_running() {
   [[ "$1" =~ ^[1-9][0-9]*$ ]] && tr '\0' ' ' 2>/dev/null < "/proc/$1/cmdline" | grep -qE -- "$2"
 }
-own_process="^[^ ]*bash ([^ ]*/)?$program_name( |\$)"
+own_process="^[^ ]*bash ([^ ]*/)?$self( |\$)"
 
-killtree() {
+kill_with_children() {
   local pid=$1 child
   # Stop it first, so it cannot start another child in between
   kill -STOP "$pid" 2>/dev/null
   for child in $(ps -o pid --no-headers --ppid "$pid"); do
-    killtree "$child"
+    kill_with_children "$child"
   done
   kill -KILL "$pid" 2>/dev/null
 }
@@ -254,8 +251,8 @@ set_cache_pressure() {
   current=$(</proc/sys/vm/vfs_cache_pressure)
   # Still there after a crash: keep the original value, not our own
   read -r found ours 2>/dev/null < "$pressure_file" && [ "$current" = "$ours" ] || found=$current
-  echo "$found $cache_pressure" > "$pressure_file"
-  echo "$cache_pressure" > /proc/sys/vm/vfs_cache_pressure
+  echo "$found $wanted_pressure" > "$pressure_file"
+  echo "$wanted_pressure" > /proc/sys/vm/vfs_cache_pressure
 }
 
 # Put the old value back, unless someone else changed it meanwhile
@@ -273,27 +270,27 @@ clean_up() {
   rm -f "$status_file"
 }
 
-lock_pid=$(head -n 1 "$lockfile" 2>/dev/null)
+old_pid=$(head -n 1 "$pid_file" 2>/dev/null)
 
 if [ $action = "stop" ] ; then
   # Remove the lock file first, so no worker starts another scan
-  rm -f "$lockfile"
-  if is_running "$lock_pid" "$own_process" ; then
-    echo "Stopping $program_name process $lock_pid"
-    syslog "Stopping $program_name process $lock_pid"
-    killtree "$lock_pid"
+  rm -f "$pid_file"
+  if is_running "$old_pid" "$own_process" ; then
+    echo "Ending $self, process $old_pid"
+    report "Ending process $old_pid"
+    kill_with_children "$old_pid"
   else
-    echo "$program_name not currently running"
+    echo "$self is not running"
   fi
   # Workers stay behind when only their parent was killed. The service passes -z first.
-  for pid in $(pgrep -f "^[^ ]*bash ([^ ]*/)?$program_name -z( |\$)"); do killtree "$pid"; done
+  for pid in $(pgrep -f "^[^ ]*bash ([^ ]*/)?$self -z( |\$)"); do kill_with_children "$pid"; done
   clean_up
   exit 0
 fi
 
 # Check all numbers before they reach any arithmetic
 for setting in min_depth max_depth ${fixed_depth:+fixed_depth} busy_wait retry_deeper min_pause max_pause \
-  timeout_reading timeout_busy timeout_cached cache_pressure ulimit_mem; do
+  timeout_reading timeout_busy timeout_cached wanted_pressure memory_limit; do
   [[ "${!setting}" =~ ^[0-9]{1,9}$ ]] || fail "$setting must be a whole number, not '${!setting}'"
   printf -v "$setting" '%d' "$((10#${!setting}))"
 done
@@ -315,8 +312,8 @@ fi
 
 # Split the find arguments, honouring quotes but expanding nothing
 find_args=()
-if [ -n "$args" ] ; then
-  split_args=$(xargs -n1 printf '%s\n' <<<"$args" 2>/dev/null) || fail "cannot parse '-a $args'"
+if [ -n "$find_options" ] ; then
+  split_args=$(xargs -n1 printf '%s\n' <<<"$find_options" 2>/dev/null) || fail "cannot parse '-a $find_options'"
   [ -n "$split_args" ] && mapfile -t find_args <<<"$split_args"
 fi
 for word in "${find_args[@]}"; do
@@ -331,7 +328,7 @@ done
 # otherwise swaps both sides of the comma, and then prints nothing.
 find_args=(-ignore_readdir_race -nowarn -links 0 -prune , "(" "${find_args[@]}" ")")
 # find reports a bad expression just like an unreadable folder, so rule that out first
-message=$(find / -maxdepth 0 "${find_args[@]}" 2>&1 >/dev/null) || fail "-a is not valid: ${message:-$args}"
+message=$(find / -maxdepth 0 "${find_args[@]}" 2>&1 >/dev/null) || fail "-a is not valid: ${message:-$find_options}"
 
 # Fill mounts with what to scan, and devices_of with the disks behind each
 load_mounts() {
@@ -348,11 +345,10 @@ load_mounts() {
 
 # usage: matches name pattern...
 matches() {
-  local name="$1" pattern
-  shift
-  for pattern in "$@"; do
+  local pattern
+  for pattern in "${@:2}"; do
     # shellcheck disable=SC2053 # patterns are meant to match as patterns
-    [[ "$name" == $pattern ]] && return 0
+    [[ "$1" == $pattern ]] && return 0
   done
   return 1
 }
@@ -399,8 +395,8 @@ if [ $action = "count" ] ; then
   exit 0
 fi
 
-if is_running "$lock_pid" "$own_process" ; then
-  echo "$program_name is already running [${lock_pid}]" >&2
+if is_running "$old_pid" "$own_process" ; then
+  echo "$self is already running [${old_pid}]" >&2
   exit 2
 fi
 
@@ -408,7 +404,7 @@ load_mounts
 if (( ${#mounts[@]} == 0 )) ; then
   message="No mounted hard disks to cache"
   (( ${#mount_args[@]} )) || message+=", and scanning flash storage is not enabled"
-  syslog "$message"
+  report "$message"
   echo "message=\"$message\"" > "$status_file"
   exit 0
 fi
@@ -544,10 +540,10 @@ write_state() {
   # Log what changed, not every scan
   if [[ "$1" != cached || "$1 $depth" != "$logged" || "$problem" != "$logged_problem" ]] ; then
     case "$1" in
-      cached )  log "$mount: $entries files and folders in memory, $depth levels, took $milliseconds ms${problem:+, $problem}" ;;
-      slow )    log "$mount: nothing missing in the first $entries files and folders, $depth levels${problem:+, $problem}" ;;
-      reading ) log "$mount: read $read_kib KiB from disk, $entries files and folders, $depth levels, took $milliseconds ms${problem:+, $problem}, next in $pause s" ;;
-      * )       [ "$1" = "${logged% *}" ] || log "$mount: $1" ;;
+      cached )  note "$mount: $entries files and folders in memory, $depth levels, took $milliseconds ms${problem:+, $problem}" ;;
+      slow )    note "$mount: nothing missing in the first $entries files and folders, $depth levels${problem:+, $problem}" ;;
+      reading ) note "$mount: read $read_kib KiB from disk, $entries files and folders, $depth levels, took $milliseconds ms${problem:+, $problem}, next in $pause s" ;;
+      * )       [ "$1" = "${logged% *}" ] || note "$mount: $1" ;;
     esac
     logged="$1 $depth"
     logged_problem=$problem
@@ -556,8 +552,7 @@ write_state() {
 
 # Start over at another depth
 set_depth() {
-  depth=$1
-  depth_since=$SECONDS
+  depth=$1 depth_since=$SECONDS
   was_cached=0 hits=0 misses=0 most_entries=0 needed=0
 }
 
@@ -586,7 +581,7 @@ remove_levels() {
     retried=""
   fi
   (( retry_after > retry_deeper )) && retry_after=$retry_deeper
-  log "$mount: $depth levels do not stay in memory, going back to $lower for $retry_after s"
+  note "$mount: $depth levels do not stay in memory, going back to $lower for $retry_after s"
   set_depth "$lower"
   deepest=$depth
   deepest_since=$SECONDS
@@ -605,10 +600,10 @@ keep_cached() {
   set_depth "$min_depth"
   local limit
 
-  while [ -f "$lockfile" ]; do
+  while [ -f "$pid_file" ]; do
     if is_mover_running ; then
       write_state paused
-      sleep 10
+      sleep "$mover_pause"
       continue
     fi
     # We know that something is missing. Do not wake the disk for it, wait until someone else does.
@@ -691,7 +686,7 @@ keep_user_shares_cached() {
   folders=()
   entries=0 complete=0 milliseconds=0 scanned=0 problem="" logged="" logged_problem="" pause=$max_pause needed=$timeout_reading
   local disk key value ready known
-  while [ -f "$lockfile" ]; do
+  while [ -f "$pid_file" ]; do
     sleep "$pause"
     is_mover_running && continue
     depth=$max_depth ready=1
@@ -715,73 +710,80 @@ keep_user_shares_cached() {
 
 ##################################### Start ########################################
 
-echo $$ > "$lockfile"
+echo $$ > "$pid_file"
 rm -rf "$state_dir"
 rm -f "$status_file"
 mkdir -p "$state_dir"
 
 find_folders "$timeout_reading" "${mounts[@]}"
-if [ $short_log = "yes" ] ; then
+if (( count_folders )) ; then
   folder_names="${#folders[@]} folders"
 else
   folder_names=$(IFS=, ; echo "${folders[*]}")
 fi
 levels=$([ -n "$fixed_depth" ] && echo "$fixed_depth" || echo "$min_depth to $max_depth")
 settings=("version=$version" "levels=$levels" "seconds between scans=$min_pause to $max_pause"
-  "timeouts=$timeout_reading/$timeout_busy/$timeout_cached" "cache pressure=$cache_pressure" "find $args")
-if [ $concise_log = "yes" ] ; then
-  syslog "Settings: $(IFS=';' ; echo "${settings[*]}")"
+  "timeouts=$timeout_reading/$timeout_busy/$timeout_cached" "cache pressure=$wanted_pressure" "find $find_options")
+if (( one_line )) ; then
+  report "Settings: $(IFS=';' ; echo "${settings[*]}")"
 else
-  syslog "Arguments: $commandargs"
-  for setting in "${settings[@]}"; do syslog "Setting $setting"; done
+  report "Arguments: $given"
+  for setting in "${settings[@]}"; do report "Setting $setting"; done
 fi
-syslog "Caching on ${mounts[*]}: $folder_names"
+report "Caching on ${mounts[*]}: $folder_names"
 for pattern in "${include_array[@]}"; do
   matched=0
   for folder in "${folders[@]}"; do
     matches "$folder" "$pattern" && matched=1 && break
   done
-  (( matched )) || syslog "Included folder '$pattern' is not on any scanned disk"
+  (( matched )) || report "Included folder '$pattern' is not on any scanned disk"
 done
 
-# Try to play nice
+# Whoever uses the server goes first
 renice -n 10 -p $$ >/dev/null 2>&1
-(( ulimit_mem > 0 )) && ulimit -v "$ulimit_mem"
+(( memory_limit > 0 )) && ulimit -v "$memory_limit"
 set_cache_pressure
 
-{
+# Start a worker for each mount, and look after the log until the lock file is gone
+supervise() {
+  local mount workers=()
   # Do not hold on to the terminal or pipe of whoever started us
-  [ $background = "yes" ] && exec </dev/null >/dev/null 2>&1
+  (( foreground )) || exec </dev/null >/dev/null 2>&1
   for mount in "${mounts[@]}"; do
     # Each worker needs its own fd 8, or they would share the lock
     # shellcheck disable=SC2086 # device names have no spaces
     keep_cached "$mount" ${devices_of[$mount]} 8> "$state_dir/lock" &
+    workers+=($!)
   done
-  (( scan_user_shares )) && keep_user_shares_cached 8> "$state_dir/lock" &
-  while [ -f "$lockfile" ]; do
+  if (( scan_user_shares )) ; then
+    keep_user_shares_cached 8> "$state_dir/lock" &
+    workers+=($!)
+  fi
+  while [ -f "$pid_file" ]; do
     limit_log
     sleep 5
   done
   # Only when someone removed the lock file, -q kills us
-  wait
-  log "cache_dirs stopped"
+  wait "${workers[@]}"
+  note "All workers have ended"
   clean_up
-} &
+}
 
-background_pid=$!
-echo $background_pid > "$lockfile"
-if [ $background = "no" ] ; then
+supervise &
+supervisor=$!
+echo $supervisor > "$pid_file"
+if (( foreground )) ; then
   stop_foreground() {
     trap - EXIT
-    rm -f "$lockfile"
-    killtree $background_pid
+    rm -f "$pid_file"
+    kill_with_children $supervisor
     clean_up
-    syslog "$program_name process $background_pid was terminated"
+    report "$self process $supervisor was terminated"
     exit
   }
   trap stop_foreground INT TERM EXIT
-  wait
+  wait $supervisor || true # stopped by -q, that is no error
 else
-  syslog "$program_name process ID $background_pid started"
-  disown %%
+  report "$self process ID $supervisor started"
+  disown $supervisor
 fi
