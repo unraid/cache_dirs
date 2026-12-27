@@ -2,12 +2,12 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name		"dynamix.cache.dirs">
 <!ENTITY author		"Limetech">
-<!ENTITY version	"2025.03.06">
+<!ENTITY version	"2026.12.27">
 <!ENTITY launch		"Settings/FolderCachingSettings">
 <!ENTITY gitURL		"https://raw.githubusercontent.com/unraid/cache_dirs/master">
 <!ENTITY pluginURL	"&gitURL;/dlandon.cache.dirs.plg">
 <!ENTITY source		"/boot/config/plugins/&name;/&name;">
-<!ENTITY MD5		"7f94a6577309b3010bae3ba6cf65a409">
+<!ENTITY MD5		"94033a1bdfec2aeab8316256baf1f23a">
 ]>
 <PLUGIN	name="&name;"
 		author="&author;"
@@ -20,6 +20,44 @@
 <CHANGES>
 ##&name;
 ###&version;
+**This is a complete rewrite.** The scanner and the settings page are new. It needs Unraid 7.0.0 or later. Your settings are kept, except for those listed under *Good to know*.
+
+**Why**
+- Unraid 7 no longer reports when a disk was last used, and the old scanner relied on that. It chose wrong folder levels, kept on reading, and could wake disks or keep them awake.
+- The new scanner asks Linux whether its own scan had to read from the disk. It no longer guesses from how long a scan took.
+
+**New features**
+- Each disk and pool has its own scanner. Once they run, a slow or sleeping one does not hold up the others.
+- After the first scan a sleeping disk is left alone: it is not woken to add folder levels, or to read again what was found missing.
+- Browsing is faster too: sizes and dates are kept in memory, not only names.
+- Pools with several disks are handled as one, also with ZFS and btrfs.
+- *Status table*: what is in memory for each disk and pool, updated every two seconds. It also says why folder caching did not start.
+- *Storage to scan*: all hard disks, flash storage as well, or the hard disks of the array and just the pools you choose.
+- *Unassigned drives*: also caches drives mounted by Unassigned Devices, including those you connect later. Off by default.
+- *Include appdata*: also caches the data of Docker containers. Off by default. The folder comes from the Docker settings.
+- *Skip Docker folder*: leaves out the Docker image when it is stored as a directory. On by default.
+- *Skip hidden folders*: leaves out folders such as .git and .Recycle.Bin. On by default.
+- *Cache folder view files*: keeps the small files in memory that Finder and Explorer read when they open a folder, such as .DS_Store and desktop.ini. On by default. The help tells how to stop a Mac from writing them.
+- *Cache pressure*: now a slider from 1 to 100.
+- *Get diagnostics*: downloads the log, the settings and the state of disks and memory in one file.
+- New settings page, with switches, boxes to tick, a short text for the settings, and *Advanced settings* that fold open.
+
+**Fixes**
+- Folder names with spaces, commas, quotes and brackets work.
+- With *All folders, including new ones* selected, new folders are picked up.
+- The array start does not wait for folder caching, and stopping the array ends it, also while it is still starting.
+- The cache pressure of before is restored when folder caching stops.
+
+**Good to know**
+- **Check *Included folders* once after the update.** The earlier page always saved a list of folders, so it now says *Only selected folders*, and folders you create later are not cached. Choose *All folders, including new ones* if you want those too.
+- The first scan after an update, a start of the array or a change of the settings reads what is not in memory yet. That can wake disks.
+- Flash storage is not scanned by default, because it does not spin up. That goes for pools with only flash storage and for SSDs in the array. *Storage to scan* turns that on.
+- Hidden folders are not cached by default. *Skip hidden folders* turns that off.
+- A cache pressure of 0 becomes 1, and one above 100 becomes 100.
+- Seven settings are gone, because the scanner adjusts itself: the three scan timeouts, the wait for a disk in use, the interval while reading, one disk at a time, and the memory limit. Saved values for them are ignored. If you need one, its option still works under *User defined options*.
+- When Linux drops something from memory, the next scan finds that out by reading it. So a disk can still wake up now and then.
+
+###2025.03.06
 - Add: Change to Unraid repository.
 
 ###2025.01.28
@@ -157,7 +195,9 @@
   <!--
 Copyright 2023, Bergware International
 Copyright 2024-2025, Dan Landon
-Dynamix Folder Caching - Store names in memory to avoid disk spin-ups. Makes use of cache_dirs script written by Joe L. and updated by Alex R. Berg
+Copyright 2025-2026, Lime Technology
+Dynamix Folder Caching - Keeps names, sizes and dates in memory to avoid disk spin-ups. The cache_dirs script was written by Joe L. and updated by Alex R. Berg,
+version 3 is a rewrite.
 -->
 
 <!--
@@ -173,11 +213,36 @@ The 'pre-install' script.
 -->
 <FILE Run="/bin/bash">
 <INLINE>
+# Check the bundle before touching the installed version.
+bundle="/boot/config/plugins/&name;/&name;-&version;.tgz"
+if ! tar -tf "$bundle" &amp;>/dev/null; then
+  echo "The plugin package is damaged, nothing was changed."
+  exit 1
+fi
+
+# Stop a running cache_dirs, it is started again after installation.
+rc=/usr/local/emhttp/plugins/&name;/scripts/rc.cachedirs
+if [[ -x $rc ]] &amp;&amp; ! $rc stop; then
+  echo "Folder caching could not be stopped, nothing was changed."
+  exit 1
+fi
+
+# Versions before 3 do not restore the cache pressure when they stop. Go back to the default of
+# Linux when it is still theirs, otherwise the new version takes it for the value to restore.
+old_options=/etc/cache_dirs.conf
+if [[ -e $old_options ]]; then
+  pressure=$(grep -oP -- '(^|\s)-p\s*\K\d+' $old_options | tail -n 1)
+  [[ $(cat /proc/sys/vm/vfs_cache_pressure) == "${pressure:-10}" ]] &amp;&amp; echo 100 >/proc/sys/vm/vfs_cache_pressure
+fi
+
 # Remove emhttp files so we can re-install.
-rm -rf /usr/local/emhttp/plugins/&name;/* 2>/dev/null
+rm -rf /usr/local/emhttp/plugins/&name;/*
 
 # Remove old 'bundle' files.
-rm -f $(ls /boot/config/plugins/&name;/*.tgz 2>/dev/null | grep -v '&version;')
+for file in /boot/config/plugins/&name;/*.tgz; do
+  [[ $file != "$bundle" ]] &amp;&amp; rm -f "$file"
+done
+exit 0
 </INLINE>
 </FILE>
 
@@ -186,11 +251,11 @@ Install the plugin bundle.
 -->
 <FILE Run="/bin/bash">
 <INLINE>
-# Create plugin directory
-mkdir /boot/config/plugins/&name; 2>/dev/null
-
 # Install the 'bundle'.
-tar -xf /boot/config/plugins/&name;/&name;-&version;.tgz -C /usr/local/emhttp/plugins 2>/dev/null
+if ! tar -xf /boot/config/plugins/&name;/&name;-&version;.tgz -C /usr/local/emhttp/plugins; then
+  echo "The plugin package could not be extracted."
+  exit 1
+fi
 </INLINE>
 </FILE>
 
@@ -201,18 +266,18 @@ service="0"
 cachePressure=""
 suspend=""
 shares=""
+flash=""
+pools=""
+unassigned=""
 include=""
+appdata=""
+skipDocker="1"
+skipHidden="-H"
+viewFiles="-I"
 adaptive="1"
 minDepth=""
 depth=""
-diskIdleTimer=""
-scanTimeoutIdle=""
-scanTimeoutBusy=""
-scanTimeoutStable=""
-minimum=""
 maximum=""
-mulithreaded=""
-ulimit=""
 log="off"
 other=""
 options=""
@@ -220,47 +285,22 @@ options=""
 </INLINE>
 </FILE>
 
-<!-- WORKAROUND -->
-<FILE Name="/tmp/start_service" Mode="0770">
-<INLINE>
-#!/bin/bash
-/usr/local/emhttp/plugins/&name;/scripts/rc.cachedirs start
-</INLINE>
-</FILE>
-
 <!-- POST-INSTALL SCRIPT -->
 <FILE Run="/bin/bash">
 <INLINE>
-cfg=&source;.cfg
-if [[ ! -e $cfg ]]; then
-  cfg=/usr/local/emhttp/plugins/&name;/default.cfg
-fi
+# Earlier versions kept the options here, they now come from the settings file.
+rm -f /etc/cache_dirs.conf
 
-# get unRAID key
-getkey(){
-  local mdcmd=/proc/mdstat
-  if [[ -e $mdcmd ]]; then
-    local key=$1
-    grep -Po "^$key=\K.*" $mdcmd
-  fi
-}
-
-# Start service
-enable=$(grep -Po '^service="\K[^"]+' $cfg)
-conf=/etc/cache_dirs.conf
-if [[ $enable -eq 1 ]]; then
-  if [[ ! -e $conf ]]; then
-    grep -Po '^options="\K.*' $cfg|sed -n 'G;s:"\n$::;p' &gt;$conf
-  fi
-  if [[ $(getkey mdState) == STARTED ]]; then
-    at -M -f /tmp/start_service now 2>/dev/null
-  fi
+# Start folder caching if enabled and the array is running. As when the array starts, this does not
+# wait for the disks.
+if grep -q '^mdState=STARTED' /proc/mdstat 2>/dev/null; then
+  /usr/local/emhttp/plugins/&name;/scripts/rc.cachedirs array_start
 fi
-rm -f /tmp/start_service
 
 # Move the old dynamix.cache.dirs.plg to plugin errors so it doesn't get installed again
 old_plugin="/boot/config/plugins/dynamix.cache.dirs.plg"
 if [[ -e $old_plugin ]]; then
+	mkdir -p /boot/config/plugins-error
 	mv $old_plugin /boot/config/plugins-error/dynamix.cache.dirs.plg
 fi
 
@@ -270,11 +310,11 @@ echo " Plugin &name; is installed."
 echo " This plugin requires Dynamix webGui to operate"
 echo " Copyright 2023, Bergware International"
 echo " Copyright 2024-2025, Dan Landon"
-echo " Copyright 2025, Lime Technology"
+echo " Copyright 2025-2026, Lime Technology"
 echo " Version: &version;"
 echo "-----------------------------------------------------------"
-echo " The included cache_dirs script is a third party script"
-echo " Copyright by the respective owner and maintainers"
+echo " The cache_dirs script was written by Joe L. and updated by"
+echo " Alex R. Berg. Version 3 is a rewrite."
 echo "-----------------------------------------------------------"
 echo ""
 </INLINE>
@@ -288,6 +328,7 @@ echo ""
 
 # Remove all plugin files from emhttp.
 rm -rf /usr/local/emhttp/plugins/&name; 2>/dev/null
+rm -f /etc/cache_dirs.conf /var/run/cache_dirs.status
 
 # Remove the cache_dirs 'bundle' so it will be downloaded if re-installed.
 rm -rf /boot/config/plugins/&name;/&name;-&version;.tgz
