@@ -96,7 +96,7 @@ function cachedirs_hint($text) {
 ?>
 
 <style>
-/* Unraid 6.12 has no color variables, so each has a fallback that suits all themes. */
+/* Unraid 7.0 has no color variables, so each has a fallback that suits all themes. */
 .cd-hint{display:block;font-size:1.2rem;line-height:1.5;max-width:70ch;white-space:normal}
 .cd-message{margin:0;padding:1rem 8px}
 .cd-scroll{overflow-x:auto;margin-bottom:3rem}
