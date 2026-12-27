@@ -13,5 +13,6 @@ Dynamix builds a GUI front-end to allow entering of parameters for the cache_dir
 
 `tests/run.sh` checks the option handling and runs the scanner against loop mounted disks. It replaces files below
 `/usr/local/emhttp`, `/boot` and `/mnt`, so run it on a disposable Linux machine only, never on a server in use:
-`sudo CACHE_DIRS_TEST_MACHINE=1 tests/run.sh`.
+`sudo CACHE_DIRS_TEST_MACHINE=1 tests/run.sh`. Besides what every Linux has, it needs PHP, `zip`, `unzip` and the
+tools that make the test disks: `e2fsprogs`, `xfsprogs` and `btrfs-progs`.
 The GitHub workflow runs it for every pull request.
