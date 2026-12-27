@@ -10,6 +10,7 @@ access. It is fast, and a sleeping disk stays asleep. The plugin is also known a
 ## Contents
 
 - [What it does for you](#what-it-does-for-you)
+  - [Why it was rewritten](#why-it-was-rewritten)
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Read the status](#read-the-status)
@@ -33,6 +34,72 @@ up, and you wait for it.
 | Open a folder on a sleeping disk | The disk spins up first, that takes seconds | The listing comes from memory |
 | Look through a large media library | Each folder can wake another disk | The disks can stay asleep |
 | Open or play a file | The disk spins up | The disk spins up, the *contents* of files are not cached |
+
+### Why it was rewritten
+
+The original script had a very good idea: walking through the folders again and again keeps them in memory. It was
+modified many times over the years, but its core still had to *guess* what version 3 can *measure*. So version 3 is a new
+scanner, not another round of changes.
+
+Here, *original* means the script in plugin version 2025.03.06, and *modified* a later version of that script from
+December 2026, both with their default options.
+
+**1. It keeps all that a folder listing needs, not only the names.**
+A listing also shows sizes and dates, and on most disks those are stored apart from the names. The older scripts read
+only the names. So the first time you opened a "cached" folder, the disk still had to work. Measured on a small XFS test
+disk with 9,000 empty files, with nothing in memory before each scan:
+
+| | Read by the scan | Still read by the first full listing |
+|---|---:|---:|
+| Original and modified | 252 KiB | **4,608 KiB** |
+| Version 3 | 4,860 KiB | **0 KiB** |
+
+If you open all folders, the disk has to read the same amount either way. The difference is that version 3 has done it
+before you need it.
+
+**2. It knows if a scan had to read from disk.**
+The original looked at how long a scan took, and at how long the disks had been idle according to `rdevLastIO`. Recent
+Unraid versions do not report that any more, so all disks seemed idle and it kept adding levels, whether they fit in
+memory or not. The modified script looks at the activity of the array disks instead. But while someone watches a film
+the disks are busy anyway, and then it has to judge by time again: a scan that reads from disk counts as good when it
+takes less than 15 seconds. It does not look at pools. Version 3 asks the kernel what *its own scan* read. Only for
+drives that work through FUSE, such as some NTFS drives, it has to look at the whole disk too.
+
+**3. It checks if a disk is asleep.**
+The older scripts do not, so adding a level can wake a disk. Version 3 waits until something else wakes it.
+
+**4. Each disk gets the depth that fits.**
+The older scripts use one depth for the whole server, so one disk with very many files holds back all the others.
+Version 3 has a worker for each disk or pool, and each finds its own depth.
+
+**5. There are fewer technical settings.**
+Seven technical settings, such as timeouts and a memory limit, are off the page. They have fixed defaults that you can
+still change under *User defined options*. The new settings are about what you want in memory.
+
+**6. You can see what it does.**
+The status shows for each disk what is in memory, live. Before, you had to read a log.
+
+| | Original | Modified | Version 3 |
+|---|---|---|---|
+| Sizes and dates in memory too | Not on most disks | Not on most disks | Yes |
+| Notices what fell out of memory | By guessing, and not without `rdevLastIO` | By disk activity and time, for the array only | By what its own scan read |
+| Checks if a disk is asleep | No | No | Yes, except for the first scan after a start |
+| Depth | One for the server | One for the server | One for each disk |
+| Status of each disk on the page | No | No | Yes |
+| Folder view files, unassigned drives | No | No | Yes |
+| Puts the cache pressure back when it stops | No | Yes | Yes |
+
+**What it costs, and what it does not solve**
+
+- The first scan after a start reads what is not in memory yet, also from a sleeping disk. Later, one scan can still wake
+  a disk when Linux forgot something.
+- Sizes and dates need more memory than names alone. When that does not fit, you get fewer levels.
+- A scan takes more processor time: for 100,000 files on XFS that are all in memory 0.07 instead of 0.02 seconds, every
+  10 seconds.
+- Pools with only SSDs are not scanned by default any more. The original did scan them. Change that under
+  [Storage to scan](#storage-to-scan).
+- The older scripts have run on many servers for years. Version 3 is new. If something is wrong, please
+  [report it](#how-do-i-report-a-problem).
 
 ## Install
 
