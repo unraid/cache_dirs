@@ -328,7 +328,19 @@ earlier=$(</var/lock/cache_dirs.LCK)
 $plugin/event/disks_mounted
 check "nor keeps a scanner that may have missed disks" within 15 not grep -qx "$earlier" /var/lock/cache_dirs.LCK
 check "but starts a new one" within 15 cached disk2
-$rc stop
+# Something hangs while it holds the lock
+flock /var/lock/rc.cachedirs.lock sleep 12 &
+other=$!
+sleep 0.5
+export CACHE_DIRS_LOCK_WAIT=2
+check "does not start when another start hangs" not $plugin/event/disks_mounted
+check "but says so" grep -q "^error=.*hangs" $status
+check "neither does a restart" not $rc restart
+check "nor a start" not $rc start
+check "a stop still works" $rc stop
+check "and nothing runs" not running
+unset CACHE_DIRS_LOCK_WAIT
+wait $other
 settings service=0
 $rc start
 check "disabled does not start" not running

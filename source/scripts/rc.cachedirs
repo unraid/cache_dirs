@@ -65,16 +65,33 @@ stop_scanner() {
 	return 1
 }
 
+case "$1" in
+	start|array_start|stop|restart) ;;
+	*)
+		echo "Usage: $(basename "$0") start|array_start|stop|restart"
+		exit 1 ;;
+esac
+
 # One at a time, so a stop never misses a cache_dirs that is just starting
 exec 9>/var/lock/rc.cachedirs.lock
-if [[ $1 == stop || $1 == restart || $1 == array_start ]]; then
+tries=${CACHE_DIRS_LOCK_WAIT:-60} locked=0
+while ((tries-- > 0)); do
+	flock -w 1 9 && locked=1 && break
 	# Do not wait for a start that itself waits for a disk, end it
-	for _ in {1..60}; do
-		flock -w 1 9 && break
-		"$execute" -q &>/dev/null
-	done
-else
-	flock -w 60 9
+	[[ $1 == start ]] || "$execute" -q &>/dev/null
+done
+# Whatever still holds the lock hangs, most likely on a disk. Another scanner would hang too, and
+# a stop could miss it. A stop goes on, it does not make things worse.
+if ((!locked)) && [[ $1 != stop ]]; then
+	enabled || exit 0
+	if [[ $1 == start ]] && running; then
+		log "cache_dirs already running!"
+		exit 0
+	fi
+	error="Another start or stop of the scanner hangs."
+	log "cache_dirs not started. $error"
+	echo "error=\"$error\"" >$status
+	exit 1
 fi
 
 case "$1" in
@@ -92,7 +109,4 @@ case "$1" in
 
 	'restart')
 		stop_scanner && start_scanner ;;
-*)
-	echo "Usage: $(basename "$0") start|array_start|stop|restart"
-	exit 1
 esac
