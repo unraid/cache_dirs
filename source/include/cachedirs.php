@@ -15,11 +15,12 @@
  *                              one line per scannable mount: <path> TAB <device> [<device> ...]
  *                              flash: also flash storage, pool: of the pools only these,
  *                              saved: what the saved settings say
- *   php cachedirs.php args     cache_dirs arguments for the saved settings, NUL terminated
+ *   php cachedirs.php args [start]
+ *                              cache_dirs arguments for the saved settings, NUL terminated
+ *                              start: fails when folder caching is off
  */
 
 const CACHEDIRS_SKIP    = ['appdata', 'system', '.Recycle.Bin'];
-const CACHEDIRS_FLASH   = '/boot/config/plugins/dynamix.cache.dirs/dynamix.cache.dirs.cfg';
 const CACHEDIRS_DEFAULT = __DIR__.'/../default.cfg';
 const CACHEDIRS_DOCKER  = '/boot/config/docker.cfg';
 const CACHEDIRS_DISKS   = '/var/local/emhttp/disks.ini';
@@ -171,9 +172,11 @@ function cachedirs_folders(array $mounts, array $hidden = CACHEDIRS_SKIP): array
 	return array_values($folders);
 }
 
-/* The saved selection is separated by commas, so those in a name are encoded. */
+/* The saved selection is separated by commas, so those in a name are encoded. So is what
+ * parse_plugin_cfg takes for HTML: it would remove everything after a < from the settings. */
+const CACHEDIRS_ENCODED = ['%'=>'%25', ','=>'%2C', '<'=>'%3C', '&'=>'%26'];
 function cachedirs_encode(string $name): string {
-	return strtr($name, ['%'=>'%25', ','=>'%2C']);
+	return strtr($name, CACHEDIRS_ENCODED);
 }
 
 /* Any other percent sign is from a version that did not encode names. */
@@ -181,7 +184,7 @@ function cachedirs_selected(array $cfg, string $key = 'include'): array {
 	/* Other versions of this plugin may have saved a star for all folders. */
 	if (trim($cfg[$key] ?? '') === '*') return [];
 	$names = array_filter(array_map('trim', explode(',', $cfg[$key] ?? '')), 'strlen');
-	return array_map(fn($name) => strtr($name, ['%25'=>'%', '%2C'=>',']), array_values($names));
+	return array_map(fn($name) => strtr($name, array_flip(CACHEDIRS_ENCODED)), array_values($names));
 }
 
 /* Match a folder name literally where cache_dirs expects a pattern. */
@@ -301,14 +304,23 @@ function cachedirs_unescape(array $cfg): array {
 	return array_map(fn($value) => preg_match('/(?<!\\\\)(\\\\\\\\)*"/', $value) ? $value : preg_replace('/\\\\(["\\\\])/', '$1', $value), $cfg);
 }
 
+/* The saved settings on top of the defaults. The page, the status and the scanner all read them here,
+ * so that they never see different ones. */
 function cachedirs_config(): array {
-	$cfg = @parse_ini_file(CACHEDIRS_DEFAULT, false, INI_SCANNER_RAW) ?: [];
-	if (is_file(CACHEDIRS_FLASH)) {
-		$saved = @parse_ini_file(CACHEDIRS_FLASH, false, INI_SCANNER_RAW);
-		if ($saved === false) throw new InvalidArgumentException('The settings file cannot be read');
-		$cfg = array_replace($cfg, $saved);
+	global $docroot;
+	$docroot ??= ($_SERVER['DOCUMENT_ROOT'] ?? '') ?: '/usr/local/emhttp';
+	if (!function_exists('parse_plugin_cfg')) require_once "$docroot/webGui/include/Wrappers.php";
+	try {
+		$cfg = @parse_plugin_cfg('dynamix.cache.dirs', false, INI_SCANNER_RAW);
+	} catch (TypeError $error) {
+		/* Before Unraid 7.2 it cannot handle a damaged file. Use the defaults, as later versions do. */
+		$cfg = cachedirs_defaults();
 	}
 	return cachedirs_unescape($cfg);
+}
+
+function cachedirs_defaults(): array {
+	return @parse_ini_file(CACHEDIRS_DEFAULT, false, INI_SCANNER_RAW) ?: [];
 }
 
 if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
@@ -326,7 +338,10 @@ if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
 			foreach (cachedirs_unassigned(file_get_contents('/proc/mounts')) as $mount => $devices) echo $mount, "\t", implode(' ', $devices), "\n";
 			break;
 		case 'args':
-			foreach (cachedirs_args(cachedirs_config()) as $arg) echo $arg, "\0";
+			$cfg = cachedirs_config();
+			/* rc.cachedirs only starts when the file says it is on. */
+			if (in_array('start', $argv, true) && ($cfg['service'] ?? '') !== '1') throw new InvalidArgumentException('The settings file cannot be read');
+			foreach (cachedirs_args($cfg) as $arg) echo $arg, "\0";
 			break;
 		default:
 			throw new InvalidArgumentException('Usage: cachedirs.php mounts|unassigned|args');

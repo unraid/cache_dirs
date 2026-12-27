@@ -29,9 +29,8 @@ define('CACHE_DIRS_CFG_FILE', CACHE_DIRS_PLUGIN."/".CACHE_DIRS_PLUGIN.".cfg");
 define('CACHE_DIRS_RC', "/plugins/".CACHE_DIRS_PLUGIN."/scripts/rc.cachedirs");
 define('CACHE_DIRS_SCRIPT', DOCROOT."/plugins/".CACHE_DIRS_PLUGIN."/scripts/cache_dirs");
 
-$cfg    = parse_plugin_cfg(CACHE_DIRS_PLUGIN, false, INI_SCANNER_RAW);
 require_once DOCROOT."/plugins/".CACHE_DIRS_PLUGIN."/include/cachedirs.php";
-$cfg = cachedirs_unescape($cfg);
+$cfg = cachedirs_config();
 
 /* Folders on the disks that will be scanned. Keep saved folders that are not there now,
    their disk may be missing or the array stopped. */
@@ -49,7 +48,7 @@ $chosen   = cachedirs_selected($cfg, 'pools');
 $pools    = array_merge($mounted, array_diff($chosen, $mounted));
 
 /* Do not hide what somebody changed. */
-$defaults = @parse_ini_file(CACHEDIRS_DEFAULT, false, INI_SCANNER_RAW) ?: [];
+$defaults = cachedirs_defaults();
 $advanced = false;
 foreach (['suspend', 'shares', 'adaptive', 'minDepth', 'depth', 'maximum', 'other'] as $key) {
 	if (trim($cfg[$key] ?? '') !== ($defaults[$key] ?? '')) $advanced = true;

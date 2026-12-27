@@ -123,7 +123,7 @@ $args = args(['include'=>'My Movies,a[b]*(c)', 'depth'=>'07', 'minDepth'=>'2']);
 check('folder with space', true, has($args, '-i', 'My Movies'));
 check('folder with special characters', true, has($args, '-i', 'a\[b\]\*\(c\)'));
 check('folder with comma', true, has(args(['include'=>'Movies%2C HD,Music']), '-i', 'Movies, HD', '-i', 'Music'));
-foreach (['A,B', 'A%2CB', '100% Movies', 'A%252CB'] as $name) check("folder $name survives saving", [$name, 'Music'], cachedirs_selected(['include'=>cachedirs_encode($name).',Music']));
+foreach (['A,B', 'A%2CB', '100% Movies', 'A%252CB', 'I <3 Music', 'A &lt; B', '50%3C'] as $name) check("folder $name survives saving", [$name, 'Music'], cachedirs_selected(['include'=>cachedirs_encode($name).',Music']));
 check('percent sign saved by an old version', ['100% Movies'], cachedirs_selected(['include'=>'100% Movies']));
 check('escaped quotes', ['-e', 'My "Old" \\ Movies\\x', '-e', 'a\\"b'], cachedirs_split('-e "My \\"Old\\" \\\\ Movies\\x" -e \'a\\"b\''));
 check('empty argument', ['-a', ''], cachedirs_split('-a ""'));
@@ -173,6 +173,21 @@ foreach (['0'=>'1', '1'=>'1', '7'=>'7', '50'=>'50', '100'=>'100', '500'=>'100'] 
 check('cache pressure by default', false, has(args(['cachePressure'=>'']), '-p'));
 check('higher cache pressure by hand', ['-p', '200'], array_slice(args(['cachePressure'=>'10', 'other'=>'-p 200']), -2));
 check('rejects bad number', true, problem(['depth'=>'50k']) !== '');
+
+/* The page and the scanner must see the same settings, so there is one way to read them. Only the
+   service script looks for itself whether it is on, and the diagnostics copy the file. */
+$readers = [];
+foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(__DIR__.'/../source', FilesystemIterator::SKIP_DOTS)) as $file) {
+	foreach (file($file) as $line) if (preg_match('/dynamix\.cache\.dirs\.cfg|parse_plugin_cfg\(|^\$cfg\s*=/', $line)) $readers[] = basename($file).': '.trim($line);
+}
+sort($readers);
+check('one way to read the settings', [
+	'FolderCachingSettings.page: $cfg = cachedirs_config();',
+	'cache_dirs: cp /boot/config/plugins/dynamix.cache.dirs/dynamix.cache.dirs.cfg "$work/settings.cfg" 2>/dev/null',
+	"cachedirs.php: \$cfg = @parse_plugin_cfg('dynamix.cache.dirs', false, INI_SCANNER_RAW);",
+	'rc.cachedirs: saved=/boot/config/plugins/dynamix.cache.dirs/dynamix.cache.dirs.cfg',
+], $readers);
+check('off without saved settings', '0', cachedirs_defaults()['service']);
 
 exit($failed ? 1 : 0);
 ?>

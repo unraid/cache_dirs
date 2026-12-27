@@ -67,6 +67,8 @@ mkdir -p /usr/local/emhttp/plugins /var/local/emhttp "$(dirname $cfg)" /boot/log
 rm -rf $plugin
 cp -r source $plugin
 chmod +x $plugin/scripts/* $plugin/event/*
+webgui=/usr/local/emhttp/webGui/include
+[[ -e $webgui/Wrappers.php ]] || { mkdir -p $webgui; cp tests/Wrappers.php $webgui/; }
 
 # An array of an XFS and an ext4 disk, a pool of one flash device, and a mirrored btrfs pool
 # usage: disk slot type rotational status
@@ -496,6 +498,31 @@ wait $other
 settings service=0
 $rc start
 check "disabled does not start" not running
+rm "$cfg"
+$rc start
+check "nor without saved settings" not running
+check "which is shown as off" page_says "Folder caching is off"
+printf 'service="1"\ninclude="broken\n[\n' >"$cfg"
+check "a damaged settings file is an error" not $rc start
+check "which the page shows" page_says "The settings file cannot be read"
+# As the web interface of Unraid reads it. The defaults apply to what is not saved.
+odd='I <3 Rock &amp; Roll'
+printf 'include="%s"\nservice="1"\n' "$(php -r 'require "source/include/cachedirs.php"; echo cachedirs_encode($argv[1]);' "$odd")" >"$cfg"
+php $plugin/include/cachedirs.php args | tr '\0' '\n' >"$work/args"
+check "a folder that looks like HTML is found" grep -qxF "$odd" "$work/args"
+check "with defaults for the other settings" grep -qx -- "-H" "$work/args"
+printf '#!/bin/bash\necho "PHP is broken" >&2\nexit 255\n' >"$work/php"
+chmod +x "$work/php"
+settings service=1
+check "a failing PHP is an error" not env PATH="$work:$PATH" $rc start
+check "which is reported" grep -q "PHP is broken" $status
+rm "$work/php"
+settings service=0 include=Music
+CACHE_DIRS_ZIP_DIR="$work" $cache_dirs -L >/dev/null
+check "diagnostics have the options when it is off" grep -q "saved settings as arguments: .*-i Music" <(unzip -p "$work"/cache_dirs_diagnostics-*.zip)
+rm "$work"/cache_dirs_diagnostics-*.zip
+settings service=0
+$rc restart
 
 printf 'DOCKER_APP_CONFIG_PATH="/mnt/user/appdata/"\n' >/boot/config/docker.cfg
 settings service=1 log=on maximum=1 appdata=1

@@ -70,11 +70,7 @@ function cachedirs_row(array $scan, bool $view_files): string {
 }
 
 function cachedirs_status(): string {
-	try {
-		$cfg = cachedirs_config();
-	} catch (InvalidArgumentException $error) {
-		return cachedirs_message('fa-times-circle', 'red-text', htmlspecialchars($error->getMessage()));
-	}
+	$cfg = cachedirs_config();
 	$status = @parse_ini_file('/var/run/cache_dirs.status', false, INI_SCANNER_RAW) ?: [];
 	if (isset($status['error'])) return cachedirs_message('fa-times-circle', 'red-text', _('Not started').': '.htmlspecialchars($status['error']));
 	if (($cfg['service'] ?? '') != 1) return cachedirs_message('fa-power-off', '', _('Folder caching is off'));
