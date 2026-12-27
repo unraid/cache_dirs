@@ -400,8 +400,8 @@ php tests/options.php
 sudo CACHE_DIRS_TEST_MACHINE=1 tests/run.sh
 ```
 
-Besides what every Linux has, it needs PHP, `zip`, `unzip`, `inotify-tools` and the tools that make the test disks:
-`e2fsprogs`, `xfsprogs` and `btrfs-progs`. The GitHub workflow runs both for every
-pull request, and checks the scripts with `shellcheck` and `php -l`.
+Besides what every Linux has, it needs PHP, `zip`, `unzip`, `fincore` (`util-linux-extra` on Ubuntu),
+`inotify-tools`, and the tools that make the test disks: `e2fsprogs`, `xfsprogs` and `btrfs-progs`. The GitHub
+workflow runs both for every pull request, and checks the scripts with `shellcheck` and `php -l`.
 
 The pictures on this page show the real settings page, with a made-up server.
