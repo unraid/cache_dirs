@@ -10,6 +10,10 @@ cd "$(dirname "$0")/.." || exit 1
 	echo "Run as root with CACHE_DIRS_TEST_MACHINE=1 on a disposable Linux machine"
 	exit 1
 }
+# Without one of these, some checks would pass without testing anything
+for tool in fincore inotifywait mkfs.btrfs mkfs.ext4 mkfs.xfs php unzip zip; do
+	command -v $tool >/dev/null || { echo "$tool is missing"; exit 1; }
+done
 
 plugin=/usr/local/emhttp/plugins/dynamix.cache.dirs
 rc=$plugin/scripts/rc.cachedirs
@@ -300,7 +304,7 @@ mkfifo /mnt/disk1/Music/desktop.ini
 sync
 # usage: forget file: drop its contents from memory
 forget() { dd of="$1" oflag=nocache conv=notrunc,fdatasync count=0 2>/dev/null; }
-in_memory() { [ "$(fincore -b -n -r -o RES "$1")" != 0 ]; }
+in_memory() { (($(fincore -b -n -r -o RES "$1") > 0)); }
 forget "$view"
 forget $large
 check "a file can be dropped from memory" not in_memory "$view"
@@ -343,6 +347,7 @@ check "does not wake it for small files" not in_memory "$view"
 check "but counts them" state disk1 view_files_cached 0
 $rc stop
 cat "$view" >/dev/null
+rm /var/log/cache_dirs.log
 $rc start
 check "but uses those in memory again" within 15 logged "disk1: also keeping 1 small files"
 $rc stop
