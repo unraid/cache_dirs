@@ -5,6 +5,7 @@ Icon="dynamix.cache.dirs.png"
 <?PHP
 /* Copyright 2012-2023, Bergware International.
  * Copyright 2024-2025 Dan Landon.
+ * Copyright 2026, Lime Technology.
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License version 2,
@@ -25,256 +26,390 @@ if (!defined('DOCROOT')) {
 }
 
 define('CACHE_DIRS_CFG_FILE', CACHE_DIRS_PLUGIN."/".CACHE_DIRS_PLUGIN.".cfg");
-define('CACHE_DIRS_PHP_FILE', "plugins/".CACHE_DIRS_PLUGIN."/include/update.cache.php");
-define('CACHE_DIRS_CONFIG_FILE', "/etc/cache_dirs.conf");
+define('CACHE_DIRS_RC', "/plugins/".CACHE_DIRS_PLUGIN."/scripts/rc.cachedirs");
 define('CACHE_DIRS_SCRIPT', DOCROOT."/plugins/".CACHE_DIRS_PLUGIN."/scripts/cache_dirs");
 
 $cfg    = parse_plugin_cfg(CACHE_DIRS_PLUGIN, false, INI_SCANNER_RAW);
-$pools  = $pools ?? ['cache'];
-$search = ['/mnt/disk[0-9]*'];
+require_once DOCROOT."/plugins/".CACHE_DIRS_PLUGIN."/include/cachedirs.php";
+$cfg = cachedirs_unescape($cfg);
 
-/* Get all the pool devices. */
-foreach ($pools as $pool) {
-    if (isset($disks[$pool])) {
-        $search[] = "/mnt/$pool";
-    }
+/* Folders on the disks that will be scanned. Keep saved folders that are not there now,
+   their disk may be missing or the array stopped. */
+$appdata  = cachedirs_appdata();
+$docker   = cachedirs_docker_folder();
+$selected = cachedirs_selected($cfg);
+/* There is a switch for appdata, whatever its name is. But show it when it was ticked before. */
+$scanned  = array_diff(array_keys(cachedirs_mounts($disks ?? [], true, ...cachedirs_storage($cfg))), ($cfg['skipDocker'] ?? '1') === '1' ? [$docker] : []);
+$found    = cachedirs_folders($scanned, cachedirs_left_out(['appdata'=>''] + $cfg, $appdata));
+$folders  = array_merge($found, array_diff($selected, $found));
+
+/* The same for pools. */
+$mounted  = cachedirs_pools($disks ?? []);
+$chosen   = cachedirs_selected($cfg, 'pools');
+$pools    = array_merge($mounted, array_diff($chosen, $mounted));
+
+/* Do not hide what somebody changed. */
+$defaults = @parse_ini_file(CACHEDIRS_DEFAULT, false, INI_SCANNER_RAW) ?: [];
+$advanced = false;
+foreach (['suspend', 'shares', 'adaptive', 'minDepth', 'depth', 'maximum', 'other'] as $key) {
+	if (trim($cfg[$key] ?? '') !== ($defaults[$key] ?? '')) $advanced = true;
 }
-$search = implode(' ',$search);
 
-exec("find $search -type d -maxdepth 1 -mindepth 1 -exec basename \"{}\" \;|sort -u|uniq", $folders);
-
-/* Folders that shouldn't be cached. */
-$no_cache = array( "appdata", "system", ".Recycle.Bin" );
-
-/* Remove folders to not cache. */
-$folders = array_diff($folders, $no_cache);
-
-/* Default all disk shares cached. */
-if ($cfg['include'] == "") {
-	$cfg['include'] = implode(",", $folders);
+/* Accept whatever cache_dirs accepts, a saved value must not keep the form from being submitted. */
+function cachedirs_number_input($cfg, $name, $label, $default) {
+	$value = trim($cfg[$name] ?? '');
+	if (!ctype_digit($value)) $value = '';
+	return "<input type=\"number\" name=\"$name\" class=\"narrow\" min=\"0\" max=\"999999999\" value=\"$value\" placeholder=\"$default\" aria-label=\"$label\">";
 }
 
-/* Excluded shares are not used. */
-$cfg['exclude'] = "";
+function cachedirs_pressure_slider($cfg, $label) {
+	$value = trim($cfg['cachePressure'] ?? '');
+	$value = ctype_digit($value) ? cachedirs_pressure((int)$value) : 10;
+	return "<input type=\"range\" name=\"cachePressure\" class=\"cd-slider\" min=\"1\" max=\"100\" step=\"1\" value=\"$value\" aria-label=\"$label\" oninput=\"showPressure(this)\"><output class=\"cd-value\">$value</output>";
+}
+
+/* A round button for each choice, the first one counts if the saved value is none of them. */
+function cachedirs_radios($name, $value, $choices) {
+	if (!isset($choices[$value])) $value = array_key_first($choices);
+	$radios = '';
+	foreach ($choices as $choice => $label) {
+		$radios .= "<label><input type=\"radio\" name=\"$name\" value=\"$choice\"".((string)$choice === (string)$value ? ' checked' : '').">$label</label>";
+	}
+	return $radios;
+}
+
+/* A box to tick for each folder or pool. The script of the page collects them. */
+function cachedirs_boxes($names, $ticked, $present, $missing) {
+	$boxes = '';
+	/* Compare as text: PHP takes 10 and 1e1 for the same number. */
+	[$names, $ticked, $present] = array_map(fn($list) => array_map('strval', $list), [$names, $ticked, $present]);
+	foreach ($names as $name) {
+		$boxes .= '<label><input type="checkbox" value="'.htmlspecialchars(cachedirs_encode($name)).'"'.(in_array($name, $ticked, true) ? ' checked' : '').'>'
+			.htmlspecialchars($name).(in_array($name, $present, true) ? '' : ' <small class="cd-hint">'.$missing.'</small>').'</label>';
+	}
+	return $boxes;
+}
+
+function cachedirs_hint($text) {
+	return "<small class=\"cd-hint\">$text</small>";
+}
 ?>
 
+<style>
+/* Unraid 7.0 has no color variables, so each has a fallback that suits all themes. */
+.cd-hint{display:block;font-size:1.2rem;line-height:1.5;max-width:70ch;white-space:normal}
+.cd-message{margin:0;padding:1rem 8px}
+.cd-scroll{overflow-x:auto;margin-bottom:3rem}
+table.cd-status{width:100%;table-layout:auto;margin:0}
+table.cd-status td{white-space:nowrap}
+table.cd-status td.cd-state{white-space:normal;width:40%}
+table.cd-status td.cd-number{text-align:right;padding-right:8px;font-variant-numeric:tabular-nums}
+input[type=checkbox].cd-switch{-webkit-appearance:none;appearance:none;position:relative;flex:none;width:4rem;height:2.2rem;min-height:0;margin:0;padding:0;border:0;border-radius:1.1rem;background:var(--gray-500,#808080);cursor:pointer;transition:background .15s}
+input[type=checkbox].cd-switch::before{content:"";position:absolute;top:.3rem;left:.3rem;width:1.6rem;height:1.6rem;border-radius:50%;background:#fff;transition:transform .15s}
+input[type=checkbox].cd-switch:checked{background:var(--brand-orange,#ff8c2f)}
+input[type=checkbox].cd-switch:checked::before{transform:translateX(1.8rem)}
+input[type=checkbox].cd-switch:disabled{background:var(--gray-500,#808080);opacity:.4;cursor:not-allowed}
+input[type=checkbox].cd-switch:focus-visible,.cd-boxes input:focus-visible,.cd-choice input:focus-visible,#advanced summary:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.cd-boxes .cd-hint{display:inline}
+.cd-choice{display:flex;flex-direction:column;align-items:flex-start;gap:.8rem;padding:.5rem 0}
+.cd-choice label{display:flex;align-items:center;gap:.8rem;cursor:pointer}
+.cd-choice input[type=radio]{flex:none;width:1.6rem;height:1.6rem;min-height:0;margin:0;accent-color:var(--brand-orange,#ff8c2f)}
+/* Indented, as they belong to the last choice. */
+.cd-slider{flex:none;width:24rem;max-width:80%;margin:0;padding:0;cursor:pointer;accent-color:var(--brand-orange,#ff8c2f)}
+.cd-value{min-width:3ch;font-weight:bold;font-variant-numeric:tabular-nums}
+#poolList,#folderList{display:block;box-sizing:border-box;width:100%;padding-left:2.4rem}
+.cd-boxes{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,16rem),1fr));gap:.6rem 2rem;max-width:80rem;margin-top:1rem}
+.cd-boxes label{cursor:pointer;overflow-wrap:anywhere}
+.cd-boxes input{accent-color:var(--brand-orange,#ff8c2f)}
+.cd-row{display:flex;flex-wrap:wrap;align-items:center;gap:1rem}
+.cd-row input[type=button]{margin:0}
+/* Else a long list makes the row wider than the page. */
+form[name=cache_settings] dd{min-width:0}
+/* Level with the label, whose baseline they would stand on. */
+dd>.cd-switch,dd>.cd-row{top:.5rem;margin-bottom:.5rem!important}
+dd>.cd-row{position:relative}
+#folderList .cd-row{margin-top:1rem}
+@media (max-width:768px){table.cd-status td.cd-last{display:none}table.cd-status thead td{white-space:normal;line-height:1.4}dd>.cd-switch,dd>.cd-row{top:0}}
+#advanced{margin:2rem 0}
+#advanced summary{list-style-position:inside;cursor:pointer;padding:8px 10px;font-size:1.4rem;letter-spacing:1.8px;border-bottom:1px solid var(--table-border-color,rgba(128,128,128,.4));background:var(--title-header-background-color,rgba(128,128,128,.12))}
+@media (prefers-reduced-motion:reduce){input[type=checkbox].cd-switch,input[type=checkbox].cd-switch::before{transition:none}}
+</style>
+
 <script>
-function prepareCache(form) {
-/* Simulate a single input field. */
+function ticked(list) {
+	return $(list + ' input:checked').map(function(){return this.value;}).get();
+}
+function prepareCache(form, submitter) {
+	/* Default discards what was entered. */
+	if (submitter && submitter.name == '#default') return true;
+	/* An empty list stands for all folders. */
 	let include = [];
-	for (let i=0,item; item=form.include.options[i]; i++) {
-		if (item.selected) {
-			include.push(item.value);
-			item.selected = false;
+	if ($('#folderMode input:checked').val() == 'selected') {
+		include = ticked('#folderBoxes');
+		if (include.length == 0) {
+			swal({title:"_(Folder Caching)_", text:"_(Tick at least one folder)_", type:"error"});
+			return false;
 		}
 	}
-	item = form.include.options[0];
-	item.value = include.join(',');
-	item.selected = true;
+	form.elements['include'].value = include.join(',');
+	/* No pool at all is a valid choice. */
+	form.elements['pools'].value = ticked('#poolBoxes').join(',');
+	return true;
+}
+/* Not named like the fields: in the onclick of a button, their ids hide functions of that name. */
+function showFolderList() {
+	$('#folderList').toggle($('#folderMode input:checked').val() == 'selected');
+}
+function showPoolList() {
+	$('#poolList').toggle($('#poolMode input:checked').val() == 'pools');
+}
+function tickFolders(on) {
+	$('#folderBoxes input').prop('checked', on).first().trigger('change');
+}
+function showPressure(slider) {
+	$(slider).next().val(slider.value);
+	/* Unraid enables Apply when a field changes, but does not know sliders. So tell it with another field. */
+	$(slider.form.elements['other']).trigger('change');
+}
+let lastStatus = '', asking = false;
+function refreshStatus() {
+	/* One at a time, a busy server may need longer than the interval. */
+	if (document.hidden || asking) return;
+	asking = true;
+	$.get('/plugins/<?=CACHE_DIRS_PLUGIN?>/include/status.php', function(html) {
+		/* Anything without cd- is a login page. And leave alone what did not change, someone may be copying it. */
+		if (html == lastStatus || !html.includes('cd-')) return;
+		lastStatus = html;
+		$('#cachedirs_status').html(html);
+	}).always(function() { asking = false; });
 }
 $(function() {
-	let size = Math.max(window.innerHeight-$('#pin').offset().top-150,150);
-	$('#s1').dropdownchecklist({maxDropHeight:size, width:166, explicitClose:'..._(close)_'});
+	showFolderList();
+	showPoolList();
+	/* The browser cannot point at a wrong number while it is hidden, and Apply would seem dead. */
+	document.forms['cache_settings'].addEventListener('invalid', function() {
+		document.getElementById('advanced').open = true;
+	}, true);
+	setInterval(refreshStatus, 2000);
 	showStatus('cache_dirs');
 });
 </script>
 
-<form markdown="1" name="cache_settings" method="POST" action="/update.php" target="progressFrame" onsubmit="prepareCache(this)">
+<div class="title nocontrol"><span class="left"><i class="fa fa-heartbeat title"></i>_(Status)_</span><span class="right bitstream"><?=htmlspecialchars(preg_replace('/.*: /', '', trim(exec(CACHE_DIRS_SCRIPT." -V"))))?></span></div>
+<div id="cachedirs_status" class="cd-scroll"><?include DOCROOT."/plugins/".CACHE_DIRS_PLUGIN."/include/status.php"?></div>
+
+<div class="title nocontrol"><span class="left"><i class="fa fa-sliders title"></i>_(Settings)_</span></div>
+
+<form markdown="1" name="cache_settings" method="POST" action="/update.php" target="progressFrame" onsubmit="return prepareCache(this, event.submitter)">
 <input type="hidden" name="#file" value="<?=CACHE_DIRS_CFG_FILE;?>">
-<input type="hidden" name="#include" value="<?=CACHE_DIRS_PHP_FILE;?>">
-<input type="hidden" name="#config" value="<?=CACHE_DIRS_CONFIG_FILE;?>">
-<input type="hidden" name="#prefix" value="minimum=m&maximum=M&exclude=e&include=i&log=l&diskIdleTimer=W&scanTimeoutIdle=X&scanTimeoutBusy=Y&scanTimeoutStable=Z&ulimit=U&cachePressure=p&minDepth=c">
-<div class="bitstream" style="position:absolute;right:0;"><?=trim(exec(CACHE_DIRS_SCRIPT." -V"))?></div>
+<input type="hidden" name="#command" value="<?=CACHE_DIRS_RC;?>">
+<input type="hidden" name="#arg[1]" value="restart">
+<input type="hidden" name="include" value="<?=htmlspecialchars($cfg['include'])?>">
+<input type="hidden" name="pools" value="<?=htmlspecialchars($cfg['pools'] ?? '')?>">
+<!-- Enter activates the first submit button of a form, which must not be Default. -->
+<input type="submit" name="#apply" value="_(Apply)_" style="display:none" tabindex="-1" aria-hidden="true">
 
-:cachedirs_info_plug:
-> Folder Caching Info
->
-> The folder caching (cache_dirs) reads directories continously to keep them in memory.
-> The program does not know whether a directory is already in memory or need to be reread from disk.
-> Therefore it cannot avoid spinning up disks when it happens that the linux memory cache evicts a directory and cache_dirs rescans the directoy.
-> If a large number of files are being kept in memory then it seems inevitably that some diretories get evicted from the cache when the system is under load.
->
-> The program by default uses an adaptive mode where it reduces the depth of the directory structure which it tries to keep in memory.
-> When it detects a cache-miss (slow scan time) it will reduce the depth until disks are idle again,
-> but will still be at risk of putting load on the disks for a minute or two until the program gives up and waits for idle disks.
-> The less files the cache needs to hold, the less likely it is that the program spins up disks.
-:end
-
-_(Folder caching function)_:
-: <select name="service"><?=mk_option($cfg['service'], "0", _("Disabled"))?>
-    <?=mk_option($cfg['service'], "1", _("Enabled"))?>
-  </select>
+_(Folder caching)_:
+: <?=cachedirs_switch($cfg, 'service', _('Folder caching'), '1', '0')?>
+  <?=cachedirs_hint(_('Keeps file and folder names in memory, so that looking through folders does not wake your disks.'))?>
 
 :cachedirs_function_plug:
+> Folder caching keeps the names and details of your files in memory. Listing a folder then needs no disk access, so it is fast and does not spin up a disk.
+>
+> Linux forgets this information when it needs the memory for something else. Folder caching therefore walks through your folders again and again. After each scan it checks whether that scan had to read from the disk. If so, the folders were not all in memory, and it scans again right away. If that keeps happening they do not fit in memory, and with adaptive depth it goes back to fewer folder levels.
+>
+> It cannot know beforehand that Linux forgot something, so in that case one scan may still wake a disk. A disk that is asleep is never woken to add levels, or to read again what was found missing.
+>
+> The fewer files there are to remember, the more likely they stay in memory.
+>
+> The table at the top shows what folder caching is doing on each disk and pool. Flash storage is listed only if you chose to scan it.
+>
 > Select whether folder caching is enabled or disabled. Caching will only effectively occur when the array is started.
 > The caching function is automatically restarted or stopped when the array goes online or offline.
 :end
 
-_(Cache pressure of directories on system)_:
-: <input type="text" name="cachePressure" class="narrow" maxlength="4" value="<?=htmlspecialchars($cfg['cachePressure'])?>" placeholder="10"><span class="orange-text">_(Important - check HELP if disks spin up)_</span>
+_(Storage to scan)_:
+: <span id="poolMode" class="cd-choice" role="radiogroup" aria-label="_(Storage to scan)_" onchange="showPoolList()">
+  <?=cachedirs_radios('flash', $cfg['flash'] ?? '', ['' => _('Hard disks'), '-f' => _('Hard disks and flash storage'), 'pools' => _('Array and selected pools')])?>
+  </span>
+  <span id="poolList"><span id="poolBoxes" class="cd-boxes" role="group" aria-label="_(Pools)_"><?=cachedirs_boxes($pools, $chosen, $mounted, _('not mounted now')) ?: cachedirs_hint(_('There are no pools.'))?></span></span>
+
+:cachedirs_flash_plug:
+> **Hard disks** scans the hard disks of the array, and each pool with at least one hard disk.
+>
+> **Hard disks and flash storage** adds SSD and NVMe devices. They do not spin up, so normally there is nothing to gain. Without disk access such a device can stay in a power saving state for longer.
+>
+> **Array and selected pools** scans the hard disks of the array, and exactly the pools you tick. This is the way to leave out a pool, or to add just one that has only flash storage. Tick none to scan the array alone.
+:end
+
+<?if (is_dir('/usr/local/emhttp/plugins/unassigned.devices') || ($cfg['unassigned'] ?? '') === '-x'):?>
+_(Unassigned drives)_:
+: <?=cachedirs_switch($cfg, 'unassigned', _('Unassigned drives'), '-x', '')?>
+  <?=cachedirs_hint(_('Drives mounted by Unassigned Devices, also those you connect later. Network shares are left out.'))?>
+
+:cachedirs_unassigned_plug:
+> Also caches the drives found in `/mnt/disks`, hard disks as well as flash storage. A drive is picked up within seconds after it is mounted. Folder caching lets go of it right before it is unmounted.
+>
+> What you select under **Included folders** does not count for such a drive. All its folders are cached, except for <?=implode(', ', array_map(fn($name) => '<code>'.htmlspecialchars($name).'</code>', cachedirs_left_out($cfg, $appdata)))?>, and hidden ones if you skip those. ISO and other image files are left out, just like network shares.
+>
+> While a drive is cached, Linux does not record when its files and folders were last read (`noatime`), as for the disks of the array. Otherwise scanning would write to the drive and wake it. This lasts until the drive is unmounted.
+:end
+
+<?endif;?>
+_(Included folders)_:
+: <span id="folderMode" class="cd-choice" role="radiogroup" aria-label="_(Included folders)_" onchange="showFolderList()">
+  <?=cachedirs_radios('#folders', $selected ? 'selected' : 'all', ['all' => _('All folders, including new ones'), 'selected' => _('Only selected folders')])?>
+  </span>
+  <span id="folderList"><span class="cd-row"><input type="button" value="_(All)_" onclick="tickFolders(true)"><input type="button" value="_(None)_" onclick="tickFolders(false)"></span><span id="folderBoxes" class="cd-boxes" role="group" aria-label="_(Included folders)_"><?=cachedirs_boxes($folders, $selected ?: $folders, $found, _('not on a scanned disk'))?></span></span>
+
+:cachedirs_included_folders_plug:
+> **All folders, including new ones** caches every top level folder, including folders created later. Only <?=implode(', ', array_map(fn($name) => '<code>'.htmlspecialchars($name).'</code>', cachedirs_skipped([], $appdata)))?> are left out. For the data of Docker containers there is a switch below.
+>
+> **Only selected folders** caches just those. Fewer folders need less memory and are more likely to stay cached. A ticked folder marked *not on a scanned disk* is on flash storage only, or its disk is missing. It stays ticked and is cached whenever it is found.
+:end
+
+_(Include appdata)_:
+: <?=cachedirs_switch($cfg, 'appdata', _('Include appdata'), '1', '')?>
+  <?=cachedirs_hint($appdata[0] === '' ? _('The data of Docker containers, in the folder appdata. Often very many small files.') : sprintf(_('The data of Docker containers, in %s according to the Docker settings. Often very many small files.'), '<code>'.htmlspecialchars($appdata[0]).'</code>'))?>
+
+:cachedirs_appdata_plug:
+> Containers keep their settings and databases here. Browsing it gets faster when it is cached, but there can be hundreds of thousands of files that need memory too. If other folders then no longer stay in memory, turn this off.
+>
+> The folder is the *Default appdata storage location* in the Docker settings. If you change it there, folder caching uses the new one from its next start. It is cached on the storage that you chose to scan. This works with all folders as well as with only selected ones. When the location is deeper than a top level folder, the whole top level folder is cached. If you ticked the folder itself above, it is cached even when this is off.
+:end
+
+_(Skip Docker folder)_:
+: <?=cachedirs_switch($cfg, 'skipDocker', _('Skip Docker folder'), '1', '', $docker === '')?>
+  <?=cachedirs_hint($docker === '' ? _('Docker uses an image file now, so there is no folder to skip.') : sprintf(_('Docker keeps its image in the folder %s. It can hold a very large number of files.'), '<code>'.htmlspecialchars($docker).'</code>'))?>
+
+:cachedirs_docker_plug:
+> Docker can store its image, with everything the containers are made from, in a file or as a directory. This switch is only available for a directory. That can have more files than all your shares together, and nobody looks through them. The location and the type are those in the Docker settings. If you change them there, folder caching uses the new ones from its next start.
+>
+> The data of the containers is not in there, see **Include appdata** for that.
+:end
+
+_(Skip hidden folders)_:
+: <?=cachedirs_switch($cfg, 'skipHidden', _('Skip hidden folders'), '-H', '')?>
+  <?=cachedirs_hint(_('Folders with a name that starts with a dot, such as .git or .Recycle.Bin, at every level.'))?>
+
+:cachedirs_hidden_plug:
+> Leaves out what is inside hidden folders. Only one that you ticked above yourself is still cached. Hidden folders often hold very many small files that you never look at, so there is less to keep in memory. Hidden files in other folders are still cached.
+>
+> A program that reads everything, such as a backup, can then wake a disk when it gets to a hidden folder.
+:end
+
+_(Cache folder view files)_:
+: <?=cachedirs_switch($cfg, 'viewFiles', _('Cache folder view files'), '-I', '')?>
+  <?=cachedirs_hint(_('Small files that Finder and Explorer read when they open a folder. Disks are never woken up to read these files. Using a Mac? See the help.'))?>
+
+:cachedirs_view_files_plug:
+> Finder and Explorer keep the view, icon or picture of a folder in small files, and read them when you open it: `.DS_Store`, `desktop.ini`, `Thumbs.db`, and `folder` with the extension jpg, png or ico. If they are in memory too, folders open faster and the disk can stay asleep. Files over 1 MB are left out, and for each disk at most 64 MB is used. A sleeping disk is never woken for them, and if they do not stay in memory, they are read less and less often so that the disk can fall asleep.
+>
+> The table at the top shows how many of these files are in memory, and how many are not. Those are too large, or Linux dropped them and they are read again later. For ZFS it is what was read last, because ZFS does not tell what it has in memory.
+>
+> **Using a Mac?** Finder does not need its `.DS_Store` files on a server. To stop them there, enter this in Terminal on the Mac, then log out and in again:
+>
+> `defaults write com.apple.desktopservices DSDontWriteNetworkStores -bool TRUE`
+>
+> The Mac then does not remember the view of folders on any server. The same command with FALSE turns this off again. More at [Apple](https://support.apple.com/en-us/102064).
+:end
+
+_(Cache pressure)_:
+: <span class="cd-row"><?=cachedirs_pressure_slider($cfg, _('Cache pressure'))?></span>
+  <?=cachedirs_hint(_('A lower number keeps folders in memory longer. The default is 10, Linux itself uses 100.'))?>
 
 :cachedirs_pressure_plug:
-> Set cache_pressure to NN (default = 10). A value of 0 means never reclaim cache.
->
-> A value of 1 works great for many users. If your disks spin up or cache_dirs logging indicates it frequently has accessed disks after scan, try lowering cache-pressure to 1. If the system runs out of memory increase cache-pressure.
->
-> If CPU and disks is heavily affected by cache_dirs on frequent intervals this is also an indication that cache_dirs has to rescan everything.
->
-> Warning: a value of 0 will cause kernel never to release the memory of directories, and if too little memory is available,
-> it will cause the system to crash. cache_dirs does not reset the cachePressure after quitting,
-> to reset the cache-pressure execute 'sudo sysctl vm.vfs_cache_pressure=100', or run cache-dirs with cache_pressure 100.
+> How eagerly Linux forgets file and folder information when it needs memory. The default is 10, Linux itself uses 100. If disks still wake up, or the log often reports reading from disk, try a lower number. If programs run short of memory, try a higher one. The value found at start is restored when folder caching stops.
 >
 > See 'vfs_cache_pressure' in [kernel.org](https://www.kernel.org/doc/Documentation/sysctl/vm.txt).
 :end
 
-_(Suspend during 'Mover' process)_:
-: <select name="suspend">
-  <?=mk_option($cfg['suspend'], "-S", _("No"))?>
-  <?=mk_option($cfg['suspend'], "", _("Yes"))?>
-  </select>
+_(Logging)_:
+: <span class="cd-row"><?=cachedirs_switch($cfg, 'log', _('Logging'), 'on', 'off')?>
+  <?if (is_file('/var/log/cache_dirs.log')):?><input type="button" value="_(Show log)_" onclick="openTerminal('log','cache_dirs','cache_dirs.log')"><?endif;?><input type="button" value="_(Get diagnostics)_" onclick="location.href='/plugins/<?=CACHE_DIRS_PLUGIN?>/include/diagnostics.php'"></span>
+
+:cachedirs_logging_plug:
+> Select whether logging is enabled or disabled. The log /var/log/cache_dirs.log tells when folders were read from disk and when the depth changed.
+> It is kept in memory, limited to 5 MB plus one older part of the same size, and removed when logging is disabled.
+>
+> To report a problem, enable logging for a while. Then **Get diagnostics** gives you a zip file with this log, your settings, and the state of the disks and memory. Look through it before you share it, it contains folder names.
+:end
+
+<?='<details id="advanced"'.($advanced ? ' open' : '').'><summary>'._('Advanced settings').'</summary>'?>
+
+_(Pause while the mover runs)_:
+: <?=cachedirs_switch($cfg, 'suspend', _('Pause while the mover runs'), '', '-S')?>
 
 :cachedirs_suspend_plug:
-> Stop caching while the mover is running to avoid conflicts. When using adaptive depth it will probably work well NO.
-> With fixed depth it will almost certainly put less load on the disks to choose YES.
+> Pause while the mover is running, so it has the disks for itself.
 :end
 
-_(Scan user shares (/mnt/user))_:
-: <select name="shares" >
-  <?=mk_option($cfg['shares'], "", _("No"))?>
-  <?=mk_option($cfg['shares'], "-u", _("Yes"))?>
-  </select><span class="orange-text">_(Important - check HELP if disks spin up)_</span>
+_(Scan user shares)_:
+: <?=cachedirs_switch($cfg, 'shares', _('Scan user shares'), '-u', '')?>
+  <?=cachedirs_hint(_('Rarely needed, and takes much more processor time.'))?>
 
 :cache_dirs_shares_plug:
-> User share /mnt/user will also be scanned in addition to /mnt/disk* and /mnt/cache. This seems to increase CPU usage by a factor of x10 but is reported by numerous users to be necessary to avoid disks spinning up when accessing directories.
+> Also scan /mnt/user, once the folders on all disks are in memory. This needs much more processor time and is normally not necessary. Try it if disks still spin up when you open a user share.
 :end
 
-_(Included folders)_:
-: <select id="s1" name="include" style="display:none" multiple>
-  <?foreach ($folders as $folder):?>
-    <?=mk_option_check($cfg['include'], htmlspecialchars($folder), htmlspecialchars($folder))?>
-  <?endforeach;?>
-  </select>
-
-:cachedirs_included_folders_plug:
-> The dropdown menu shows all available folders, by default all folders are included. Select here the restricted list of folders to be included.
-:end
-
-_(Use Adaptive depth)_:
-: <select name="adaptive">
-  <?=mk_option($cfg['adaptive'], "1", _("Adaptive"))?>
-  <?=mk_option($cfg['adaptive'], "0", _("Fixed"))?>
-  </select>
+_(Adaptive depth)_:
+: <?=cachedirs_switch($cfg, 'adaptive', _('Adaptive depth'), '1', '0')?>
+  <?=cachedirs_hint(_('Finds out for each disk how many folder levels stay in memory. When off, it always scans down to the maximum.'))?>
 
 :cachedirs_adaptive_depth_plug:
-> If adaptive is enabled the depth will be automatically adjusted but will never exceed max level depth.
-> It will start at depth 1 and keep increasing the scan depth towards maximum level as long as scans do not take too long to complete (see scan timeout).
-> If adaptive is disabled then cache_dirs will always scan to the max level.
+> **On** starts at the minimum depth and adds one level at a time, for each disk separately, as long as everything stays in memory. If it does not, it goes back to fewer levels and tries again after an hour. If that fails too, it waits twice as long each time, up to a day.
+>
+> **Off** always scans to the maximum depth.
 :end
 
-_(Minimum level depth)_ (_(for adaptive depth)_):
-: <input type="text" name="minDepth" class="narrow" maxlength="3" value="<?=htmlspecialchars($cfg['minDepth'])?>" placeholder="4">
+_(Minimum depth)_:
+: <?=cachedirs_number_input($cfg, 'minDepth', _('Minimum depth'), '4')?>
+  <?=cachedirs_hint(_('Adaptive depth starts with this many levels.'))?>
 
 :cachedirs_min_level_plug:
 > Sets the minimum folder level for the adaptive scan (user-share > child folder > grand child is two levels). Default is 4.
 :end
 
-_(Maximum level depth)_:
-: <input type="text" name="depth" class="narrow" maxlength="3" value="<?=htmlspecialchars($cfg['depth'])?>" placeholder="_(unlimited)_">
+_(Maximum depth)_:
+: <?=cachedirs_number_input($cfg, 'depth', _('Maximum depth'), _('unlimited'))?>
 
 :cachedirs_max_level_plug:
-> Sets the maximum folder levels for the scan (parent > child folder > grand child). Set to 'unlimited' (or 0) to remove maximum
+> Sets the maximum folder levels for the scan (parent > child folder > grand child). Leave empty or set to 0 for unlimited.
 :end
 
-_(Disk Idle Timer)_ (_(sec)_):
-: <input type="text" name="diskIdleTimer" class="narrow" maxlength="4" value="<?=htmlspecialchars($cfg['diskIdleTimer'])?>" placeholder="60">
-
-:cachedirs_idle_timer_plug:
-> When the disks have been idle this long, cache_dirs adaptive scan starts working towards building the cache.
-:end
-
-_(Timeout during disk-idle period)_ (_(sec)_):
-: <input type="text" name="scanTimeoutIdle" class="narrow" maxlength="4" value="<?=htmlspecialchars($cfg['scanTimeoutIdle'])?>" placeholder="150">
-
-:cachedirs_timeout_scan_plug:
-> Scan timeout is the maximum duration that a single scan through all directories at the current level af depth (which may change adaptively).
-> Increase it if cache_dirs fails in caching all your files. This timeout is always used if adaptive is disabled.
-:end
-
-_(Timeout during initial startup or less-idle period)_ (_(sec)_):
-: <input type="text" name="scanTimeoutBusy" class="narrow" maxlength="4" value="<?=htmlspecialchars($cfg['scanTimeoutBusy'])?>" placeholder="30">
-
-:cachedirs_timeout_initial_plug:
-> Increase it if you want cache_dirs to give more time in initial scan, and when filesystem may be busy.
-:end
-
-_(Timeout when all directories have been cached)_ (_(sec)_):
-: <input type="text" name="scanTimeoutStable" class="narrow" maxlength="4" value="<?=htmlspecialchars($cfg['scanTimeoutStable'])?>" placeholder="20">
-
-:cachedirs_timeout_cached_plug:
-> Decrease it if you want cache_dirs to put less load on system when cache is evicted from memory, and disks are not idle.
-> Increase if you want cache_dirs to have a greater chance af getting directories back into memory.
-:end
-
-_(Minimum interval between folder scans)_ (_(sec)_):
-: <input type="text" name="minimum" class="narrow" maxlength="3" value="<?=htmlspecialchars($cfg['minimum'])?>" placeholder="1">
-
-:cachedirs_min_interval_plug:
-> Tweaking of the caching interval can be done for slower systems. Default value is 1 second, should be alright for most systems.
-:end
-
-_(Maximum interval between folder scans)_ (_(sec)_):
-: <input type="text" name="maximum" class="narrow" maxlength="3" value="<?=htmlspecialchars($cfg['maximum'])?>" placeholder="10">
+_(Seconds between scans)_:
+: <?=cachedirs_number_input($cfg, 'maximum', _('Seconds between scans'), '10')?>
+  <?=cachedirs_hint(_('Once everything is in memory.'))?>
 
 :cachedirs_max_interval_plug:
-> Tweaking of the caching interval can be done for slower systems. Default value is 10 seconds, should be alright for most systems.
-:end
-
-_(Run scan of each disk in a separate thread)_:
-: <select name="mulithreaded">
-  <?=mk_option($cfg['mulithreaded'], "", _("Yes"))?>
-  <?=mk_option($cfg['mulithreaded'], "-T", _("No"))?>
-  </select>
-
-:cachedirs_scan_disk_plug:
-> Each disk will be scanned in a separate thread, so the disks will be read concurrently. If user share is also scanned the user
-> share will be scanned in a single thread after all disks scans are completed, to avoid thrashing disks.
-:end
-
-_(Memory available to the cache_dirs script (increase if it dies))_:
-: <input type="text" name="ulimit" class="narrow" maxlength="6" value="<?=htmlspecialchars($cfg['ulimit'])?>" placeholder="50000">
-
-:cachedirs_limit_memory_plug:
-> Set ulimit to NN to limit memory used by script (default=50000), '-U 0' sets no ulimit at all and inherits the shells default).
-:end
-
-_(Logging)_:
-: <select name="log">
-  <?=mk_option($cfg['log'], "off", _("Disabled"))?>
-  <?=mk_option($cfg['log'], "on", _("Enabled"))?>
-  </select></td>
-
-:cachedirs_logging_plug:
-> Select whether logging is enabled or disabled. Logging will be made to /var/log/cache_dirs.log and /var/log/cache_dirs_lost_cache.csv.
-> Be wary that the cache_dirs logs are placed in memory on unRAID and are not automatically rolled.
+> Time between scans when everything is in memory. A longer interval needs less processor time, but Linux is more likely to forget the folders in between. Default is 10.
 :end
 
 _(User defined options)_:
-: <input id="pin" type="text" name="other" class="narrow" maxlength="200" value="<?=htmlspecialchars($cfg['other'])?>" placeholder="_(User defined options)_"><span class="orange-text">_(Check HELP for filter example)_</span>
-_(or see)_ <u><a href="http://lime-technology.com/forum/index.php?topic=4500.0" target="_blank">_(Unraid forum)_</a></u>
+: <input type="text" name="other" aria-label="_(User defined options)_" maxlength="200" value="<?=htmlspecialchars($cfg['other'])?>">
+  <?=cachedirs_hint(_('Extra options for the script. The help has examples.'))?>
 
 :cachedirs_user_defined_plug:
 > The cache_dirs script has additional options which may be used.
 > Refer to the online documentation to use these as needed,
 > or see the cache_dirs script itself located under /usr/local/emhttp/plugins/dynamix.cache.dirs/scripts/cache_dirs
 >
-> Its possible to tell cache_dirs to avoid traversing all directories with a certain name. The following example avoids '.Recycle.Bin' and 'temp' and 'log' folders: 
+> Its possible to tell cache_dirs to avoid traversing all directories with a certain name. The following example avoids 'temp' and 'log' folders: 
 >
-> <span class="strong orange-text">-a '-noleaf -name .Recycle.Bin -prune -o -name log -prune -o -name temp -prune -o -print'</span>
+> <span class="strong orange-text">-a '-noleaf -name log -prune -o -name temp -prune -o -print'</span>
 >
-> Note that the single quotes around argument to -a is important. Double-quotes do not work in the current version, so unfortunately its not currently possible to filter with '-name "*Old" -prune'.
+> Keep the single quotes around the argument to -a. Use double quotes for names inside it, as in <span class="strong orange-text">-a '-noleaf -name "*Old" -prune -o -print'</span>
+>
+> Some settings of earlier versions are not on this page any more, because the scanner adjusts itself. What was saved for them is not used. If you need one, enter it here:
+> -T scans one disk at a time, -m sets the seconds between scans while reading, -W the seconds to wait for a disk in use, and -X, -Y and -Z the timeouts for reading, for a disk in use, and when all is in memory.
+> -U sets the memory limit of each process in KiB. Try -U 100000 if the log reports failed scans.
+>
+> To leave out a top level folder use -e, as in <span class="strong orange-text">-e "My Folder"</span>
 :end
 
-<input type="submit" name="#default" value="_(Default)_">
+<?='</details>'?>
+
+<input type="submit" formnovalidate name="#default" value="_(Default)_">
 : <span><input type="submit" name="#apply" value="_(Apply)_"><input type="button" value="_(Done)_" onclick="done()"></span>
 
 </form>
