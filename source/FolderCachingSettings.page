@@ -44,6 +44,13 @@ $mounted  = cachedirs_pools($disks ?? []);
 $chosen   = cachedirs_selected($cfg, 'pools');
 $pools    = array_merge($mounted, array_diff($chosen, $mounted));
 
+/* Do not hide what somebody changed. */
+$defaults = @parse_ini_file(CACHEDIRS_DEFAULT, false, INI_SCANNER_RAW) ?: [];
+$advanced = false;
+foreach (['suspend', 'shares', 'adaptive', 'minDepth', 'depth', 'maximum', 'other'] as $key) {
+	if (trim($cfg[$key] ?? '') !== ($defaults[$key] ?? '')) $advanced = true;
+}
+
 /* Written by cache_dirs: why it does not run, and one file for each disk or pool. */
 $status = @parse_ini_file('/var/run/cache_dirs.status', false, INI_SCANNER_RAW) ?: [];
 $scans  = array_filter(array_map(fn($file) => @parse_ini_file($file, false, INI_SCANNER_RAW), glob('/var/run/cache_dirs/*.ini') ?: []));
@@ -94,18 +101,28 @@ function prepareCache(form, submitter) {
 	form.elements['pools'].value = $('#s2 option:selected').map(function(){return this.value;}).get().join(',');
 	return true;
 }
-function folderMode() {
+/* Not named like the fields: in the onchange of a field, their ids hide functions of that name. */
+function showFolderList() {
 	$('#folderList').toggle($('#folderMode').val() == 'selected');
 }
-function poolMode() {
+function showPoolList() {
 	$('#poolList').toggle($('#poolMode').val() == 'pools');
 }
+function showAdvanced() {
+	$('#advanced').toggle($('#advancedMode').val() == '1');
+}
 $(function() {
-	let size = Math.max(window.innerHeight-$('#pin').offset().top-150,150);
+	let size = Math.max(window.innerHeight-$('#folderMode').offset().top-150,150);
 	/* The lists must be visible while their width is determined. */
 	$('#s1,#s2').dropdownchecklist({maxDropHeight:size, width:300, explicitClose:'..._(close)_'});
-	folderMode();
-	poolMode();
+	showFolderList();
+	showPoolList();
+	showAdvanced();
+	/* The browser cannot point at a wrong number while it is hidden, and Apply would seem dead. */
+	document.forms['cache_settings'].addEventListener('invalid', function() {
+		$('#advancedMode').val('1');
+		showAdvanced();
+	}, true);
 	showStatus('cache_dirs');
 });
 </script>
@@ -127,7 +144,7 @@ $(function() {
 >
 > Linux forgets this information when it needs the memory for something else. Folder caching therefore walks through your folders again and again. After each scan it checks whether that scan had to read from the disk. If so, the folders were not all in memory, and it scans again right away. If that keeps happening they do not fit in memory, and with adaptive depth it goes back to fewer folder levels.
 >
-> It cannot know beforehand that Linux forgot something, so in that case one scan may still wake a disk. A disk that is asleep is never woken to add levels or to repeat an incomplete scan.
+> It cannot know beforehand that Linux forgot something, so in that case one scan may still wake a disk. A disk that is asleep is never woken to add levels, or to read again what was found missing.
 >
 > The fewer files there are to remember, the more likely they stay in memory.
 :end
@@ -149,39 +166,8 @@ _(Folder caching function)_:
 > The caching function is automatically restarted or stopped when the array goes online or offline.
 :end
 
-_(Cache pressure of directories on system)_:
-: <?=cachedirs_number_input($cfg, 'cachePressure', '10')?><span class="orange-text">_(Important - check HELP if disks spin up)_</span>
-
-:cachedirs_pressure_plug:
-> How eagerly Linux forgets file and folder information when it needs memory (default 10, Linux itself uses 100). If the log often reports reading from disk, try 1. If the system runs out of memory, use a higher value.
->
-> Warning: with 0 Linux never releases this memory, and the system may crash when it runs out. The value found at start is restored when folder caching stops.
->
-> See 'vfs_cache_pressure' in [kernel.org](https://www.kernel.org/doc/Documentation/sysctl/vm.txt).
-:end
-
-_(Suspend during 'Mover' process)_:
-: <select name="suspend">
-  <?=mk_option($cfg['suspend'], "-S", _("No"))?>
-  <?=mk_option($cfg['suspend'], "", _("Yes"))?>
-  </select>
-
-:cachedirs_suspend_plug:
-> Pause while the mover is running, so it has the disks for itself.
-:end
-
-_(Scan user shares (/mnt/user))_:
-: <select name="shares" >
-  <?=mk_option($cfg['shares'], "", _("No"))?>
-  <?=mk_option($cfg['shares'], "-u", _("Yes"))?>
-  </select><span class="orange-text">_(Important - check HELP if disks spin up)_</span>
-
-:cache_dirs_shares_plug:
-> Also scan /mnt/user, once the folders on all disks are in memory. This needs much more processor time and is normally not necessary. Try it if disks still spin up when you open a user share.
-:end
-
 _(Storage to scan)_:
-: <span class="inline-block"><select name="flash" id="poolMode" onchange="poolMode()">
+: <span class="inline-block"><select name="flash" id="poolMode" onchange="showPoolList()">
   <?=mk_option($cfg['flash'] ?? '', "", _("Hard disks"))?>
   <?=mk_option($cfg['flash'] ?? '', "-f", _("Hard disks and flash storage"))?>
   <?=mk_option($cfg['flash'] ?? '', "pools", _("Array and chosen pools"))?>
@@ -201,7 +187,7 @@ _(Storage to scan)_:
 :end
 
 _(Included folders)_:
-: <span class="inline-block"><select id="folderMode" onchange="folderMode()">
+: <span class="inline-block"><select id="folderMode" onchange="showFolderList()">
   <?=mk_option($selected ? "selected" : "all", "all", _("All"))?>
   <?=mk_option($selected ? "selected" : "all", "selected", _("Selected"))?>
   </select>
@@ -215,6 +201,63 @@ _(Included folders)_:
 > **All** caches every top level folder, including folders created later. Only <?=implode(', ', array_map(fn($name) => "`$name`", CACHEDIRS_SKIP))?> are left out.
 >
 > **Selected** caches just the folders you select. Fewer folders need less memory and are more likely to stay cached. A selected folder marked *not on a scanned disk* is on flash storage only, or its disk is missing. It stays selected and is cached whenever it is found.
+:end
+
+_(Cache pressure of directories on system)_:
+: <?=cachedirs_number_input($cfg, 'cachePressure', '10')?><span class="orange-text">_(Important - check HELP if disks spin up)_</span>
+
+:cachedirs_pressure_plug:
+> How eagerly Linux forgets file and folder information when it needs memory (default 10, Linux itself uses 100). If the log often reports reading from disk, try 1. If the system runs out of memory, use a higher value.
+>
+> Warning: with 0 Linux never releases this memory, and the system may crash when it runs out. The value found at start is restored when folder caching stops.
+>
+> See 'vfs_cache_pressure' in [kernel.org](https://www.kernel.org/doc/Documentation/sysctl/vm.txt).
+:end
+
+_(Logging)_:
+: <select name="log">
+  <?=mk_option($cfg['log'], "off", _("Disabled"))?>
+  <?=mk_option($cfg['log'], "on", _("Enabled"))?>
+  </select>
+  <?if (is_file('/var/log/cache_dirs.log')):?><input type="button" value="_(Show log)_" onclick="openTerminal('log','cache_dirs','cache_dirs.log')"><?endif;?>
+  <input type="button" value="_(Get diagnostics)_" onclick="location.href='/plugins/<?=CACHE_DIRS_PLUGIN?>/include/diagnostics.php'">
+
+:cachedirs_logging_plug:
+> Select whether logging is enabled or disabled. The log /var/log/cache_dirs.log tells when folders were read from disk and when the depth changed.
+> It is kept in memory, limited to 5 MB plus one older part of the same size, and removed when logging is disabled.
+>
+> To report a problem, enable logging for a while. Then **Get diagnostics** gives you a zip file with this log, your settings, and the state of the disks and memory. Look through it before you share it, it contains folder names.
+:end
+
+_(Advanced settings)_:
+: <select id="advancedMode" onchange="showAdvanced()">
+  <?=mk_option($advanced ? "1" : "0", "0", _("Hidden"))?>
+  <?=mk_option($advanced ? "1" : "0", "1", _("Shown"))?>
+  </select>
+
+:cachedirs_advanced_plug:
+> The scanner finds out by itself what suits each disk, so normally there is nothing to change here. These settings are shown from the start when one of them is not at its default. They work even while they are hidden.
+:end
+
+<div markdown="1" id="advanced">
+_(Suspend during 'Mover' process)_:
+: <select name="suspend">
+  <?=mk_option($cfg['suspend'], "-S", _("No"))?>
+  <?=mk_option($cfg['suspend'], "", _("Yes"))?>
+  </select>
+
+:cachedirs_suspend_plug:
+> Pause while the mover is running, so it has the disks for itself.
+:end
+
+_(Scan user shares (/mnt/user))_:
+: <select name="shares" >
+  <?=mk_option($cfg['shares'], "", _("No"))?>
+  <?=mk_option($cfg['shares'], "-u", _("Yes"))?>
+  </select><span class="orange-text">_(Important - check HELP if disks spin up)_</span>
+
+:cache_dirs_shares_plug:
+> Also scan /mnt/user, once the folders on all disks are in memory. This needs much more processor time and is normally not necessary. Try it if disks still spin up when you open a user share.
 :end
 
 _(Use Adaptive depth)_:
@@ -243,41 +286,6 @@ _(Maximum level depth)_:
 > Sets the maximum folder levels for the scan (parent > child folder > grand child). Leave empty or set to 0 for unlimited.
 :end
 
-_(Wait for a disk in use)_ (_(sec)_):
-: <?=cachedirs_number_input($cfg, 'diskIdleTimer', '60')?>
-
-:cachedirs_idle_timer_plug:
-> While other programs keep reading from a disk or write a lot to it, adaptive depth waits this long before it adds a level. If the disk is not in use it adds a level right away. Default is 60.
-:end
-
-_(Timeout while reading folders into memory)_ (_(sec)_):
-: <?=cachedirs_number_input($cfg, 'scanTimeoutIdle', '150')?>
-
-:cachedirs_timeout_scan_plug:
-> How long one scan of a disk may take while its folders are read into memory. A scan that was stopped starts over, but what it already read is in memory, so the next one normally gets further. If it only ran out of time without reading from disk, the next one gets more time. This timeout is always used if the depth is fixed. Default is 150.
-:end
-
-_(Timeout for the first scan and while disks are in use)_ (_(sec)_):
-: <?=cachedirs_number_input($cfg, 'scanTimeoutBusy', '30')?>
-
-:cachedirs_timeout_initial_plug:
-> The same for the first scan after the start, and while other programs are reading from the disk. Default is 30.
-:end
-
-_(Timeout when all folders are in memory)_ (_(sec)_):
-: <?=cachedirs_number_input($cfg, 'scanTimeoutStable', '30')?>
-
-:cachedirs_timeout_cached_plug:
-> How long one scan may take once the folders have been in memory. Lower it to put less load on the disks when Linux forgot them, increase it if you have very many files. Default is 30.
-:end
-
-_(Interval while reading folders into memory)_ (_(sec)_):
-: <?=cachedirs_number_input($cfg, 'minimum', '1')?>
-
-:cachedirs_min_interval_plug:
-> Time between scans while folders are being read into memory. Default is 1.
-:end
-
 _(Interval when all folders are in memory)_ (_(sec)_):
 : <?=cachedirs_number_input($cfg, 'maximum', '10')?>
 
@@ -285,40 +293,8 @@ _(Interval when all folders are in memory)_ (_(sec)_):
 > Time between scans when everything is in memory. A longer interval needs less processor time, but Linux is more likely to forget the folders in between. Default is 10.
 :end
 
-_(Run scan of each disk in a separate thread)_:
-: <select name="mulithreaded">
-  <?=mk_option($cfg['mulithreaded'], "", _("Yes"))?>
-  <?=mk_option($cfg['mulithreaded'], "-T", _("No"))?>
-  </select>
-
-:cachedirs_scan_disk_plug:
-> Scan all disks at the same time. Select No to scan one disk after the other.
-:end
-
-_(Memory available to the cache_dirs script (KiB))_:
-: <?=cachedirs_number_input($cfg, 'ulimit', '50000')?>
-
-:cachedirs_limit_memory_plug:
-> Limits the memory in KiB each cache_dirs process may use (default 50000). This does not limit the directory cache itself, that is kept by Linux. Increase it if the log reports failed scans, 0 sets no limit.
-:end
-
-_(Logging)_:
-: <select name="log">
-  <?=mk_option($cfg['log'], "off", _("Disabled"))?>
-  <?=mk_option($cfg['log'], "on", _("Enabled"))?>
-  </select>
-  <?if (is_file('/var/log/cache_dirs.log')):?><input type="button" value="_(Show log)_" onclick="openTerminal('log','cache_dirs','cache_dirs.log')"><?endif;?>
-  <input type="button" value="_(Get diagnostics)_" onclick="location.href='/plugins/<?=CACHE_DIRS_PLUGIN?>/include/diagnostics.php'">
-
-:cachedirs_logging_plug:
-> Select whether logging is enabled or disabled. The log /var/log/cache_dirs.log tells when folders were read from disk and when the depth changed.
-> It is kept in memory, limited to 5 MB plus one older part of the same size, and removed when logging is disabled.
->
-> To report a problem, enable logging for a while. Then **Get diagnostics** gives you a zip file with this log, your settings, and the state of the disks and memory. Look through it before you share it, it contains folder names.
-:end
-
 _(User defined options)_:
-: <input id="pin" type="text" name="other" class="narrow" maxlength="200" value="<?=htmlspecialchars($cfg['other'])?>" placeholder="_(User defined options)_"><span class="orange-text">_(Check HELP for filter example)_</span>
+: <input type="text" name="other" class="narrow" maxlength="200" value="<?=htmlspecialchars($cfg['other'])?>" placeholder="_(User defined options)_"><span class="orange-text">_(Check HELP for filter example)_</span>
 _(or see)_ <u><a href="https://forums.unraid.net/topic/4351-cache_dirs-an-attempt-to-keep-directory-entries-in-ram-to-prevent-disk-spin-up/" target="_blank">_(Unraid forum)_</a></u>
 
 :cachedirs_user_defined_plug:
@@ -332,8 +308,14 @@ _(or see)_ <u><a href="https://forums.unraid.net/topic/4351-cache_dirs-an-attemp
 >
 > Keep the single quotes around the argument to -a. Use double quotes for names inside it, as in <span class="strong orange-text">-a '-noleaf -name "*Old" -prune -o -print'</span>
 >
+> Some settings of earlier versions are not on this page any more, because the scanner adjusts itself. What was saved for them is not used. If you need one, enter it here:
+> -T scans one disk at a time, -m sets the seconds between scans while reading, -W the seconds to wait for a disk in use, and -X, -Y and -Z the timeouts for reading, for a disk in use, and when all is in memory.
+> -U sets the memory limit of each process in KiB. Try -U 100000 if the log reports failed scans.
+>
 > To leave out a top level folder use -e, as in <span class="strong orange-text">-e "My Folder"</span>
 :end
+
+</div>
 
 <input type="submit" formnovalidate name="#default" value="_(Default)_">
 : <span><input type="submit" name="#apply" value="_(Apply)_"><input type="button" value="_(Done)_" onclick="done()"></span>

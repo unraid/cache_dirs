@@ -171,7 +171,7 @@ echo "== disk in use"
 # Mounted anew, so nothing is in memory
 umount /mnt/disk1
 mount -o noatime "${loops[0]}" /mnt/disk1
-settings service=1 log=on minDepth=2 maximum=1 diskIdleTimer=600
+settings service=1 log=on minDepth=2 maximum=1 'other=-W 600'
 write_disk2 &
 other=$!
 $rc start
@@ -184,7 +184,7 @@ check "to the disk" state disk2 depth 2
 kill $other
 check "but does soon after" within 70 state disk2 depth 9999
 $rc stop
-settings service=1 log=on minDepth=2 maximum=1 diskIdleTimer=3
+settings service=1 log=on minDepth=2 maximum=1 'other=-W 3'
 write_disk2 &
 other=$!
 $rc start
@@ -203,7 +203,7 @@ spundown 0
 check "goes on when it wakes up" within 15 not state disk1 depth 2
 $rc stop
 find_with "$read_disk2; sleep 5"
-settings service=1 log=on adaptive=0 maximum=1 scanTimeoutIdle=1
+settings service=1 log=on adaptive=0 maximum=1 'other=-X 1'
 spundown 1
 PATH="$work:$PATH" $rc start
 check "does not repeat an incomplete scan of a sleeping disk" within 15 state disk2 state waiting
@@ -212,7 +212,7 @@ spundown 0
 # The first scan reads, later ones do not get as far as that
 find_with "[[ \"\$*\" == */mnt/disk2/* ]] && mkdir $work/once 2>/dev/null && $read_disk2
 sleep 60"
-settings service=1 log=on adaptive=0 maximum=1 scanTimeoutIdle=1
+settings service=1 log=on adaptive=0 maximum=1 'other=-X 1'
 PATH="$work:$PATH" $rc start
 check "an incomplete scan without reads" within 20 logged "disk2: nothing missing.*stopped after"
 spundown 1
@@ -277,7 +277,7 @@ check "files are still there" test -e /mnt/disk1/Music/x/1/song
 settings service=1 "other=-a ''"
 check "accepts empty find arguments" $rc start
 $rc stop
-settings service=1 log=on shares=-u mulithreaded=-T minDepth=2 maximum=1
+settings service=1 log=on shares=-u other=-T minDepth=2 maximum=1
 mkdir -p /mnt/user/Music
 $rc start
 check "scans one disk at a time" within 20 cached disk2
@@ -329,7 +329,7 @@ $plugin/event/disks_mounted
 check "nor keeps a scanner that may have missed disks" within 15 not grep -qx "$earlier" /var/lock/cache_dirs.LCK
 check "but starts a new one" within 15 cached disk2
 # Something hangs while it holds the lock
-flock /var/lock/rc.cachedirs.lock sleep 12 &
+flock -o /var/lock/rc.cachedirs.lock sleep 60 &
 other=$!
 sleep 0.5
 export CACHE_DIRS_LOCK_WAIT=2
@@ -339,7 +339,20 @@ check "neither does a restart" not $rc restart
 check "nor a start" not $rc start
 check "a stop still works" $rc stop
 check "and nothing runs" not running
+settings service=0
+check "being disabled is no error" $rc restart
+check "and none is shown" not test -e $status
 unset CACHE_DIRS_LOCK_WAIT
+kill $other
+settings service=1 log=on maximum=1
+PATH="$work:$PATH" $rc start &
+other=$!
+sleep 2
+check "a wrong word is refused" not $rc bogus
+check "and does not end what is starting" running
+check "a slow start is not taken for one that hangs" env CACHE_DIRS_LOCK_WAIT=2 $rc start
+check "and no error is shown" not test -e $status
+$rc stop
 wait $other
 settings service=0
 $rc start
@@ -377,11 +390,15 @@ other=$!
 sleep 3
 $cache_dirs -q >/dev/null
 check "being stopped by another is no error" wait $other
-settings service=1 log=on minimum=0 maximum=0
+settings service=1 log=on maximum=0 'other=-m 0'
 $rc start
 check "no pause at all becomes a second" within 10 cached disk1
 $rc stop
-settings service=1 log=on adaptive=0 maximum=1 scanTimeoutIdle=1
+settings service=1 log=on maximum=2 'other=-m 3'
+$rc start
+check "a pause by hand can be longer than the one on the page" logged "seconds between scans=3 to 3"
+$rc stop
+settings service=1 log=on adaptive=0 maximum=1 'other=-X 1'
 find_with 'sleep 5; exec /usr/bin/find "$@"'
 spundown 1
 PATH="$work:$PATH" $rc start

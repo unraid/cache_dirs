@@ -173,25 +173,15 @@ function cachedirs_args(array $cfg): array {
 	if ($flash) $args[] = '-f';
 	/* An empty name stands for no pool at all. */
 	if ($pools !== null) foreach ($pools ?: [''] as $pool) array_push($args, '-o', $pool);
-	/* The key was misspelled from the start; saved settings depend on it. */
-	if (($cfg['mulithreaded'] ?? '') === '-T') $args[] = '-T';
 
-	$numbers = [
-		'cachePressure'     => ['-p', 'Cache pressure'],
-		'diskIdleTimer'     => ['-W', 'Wait for a disk in use'],
-		'scanTimeoutIdle'   => ['-X', 'Timeout while reading folders into memory'],
-		'scanTimeoutBusy'   => ['-Y', 'Timeout for the first scan'],
-		'scanTimeoutStable' => ['-Z', 'Timeout when all folders are in memory'],
-		'ulimit'            => ['-U', 'Memory limit'],
-	];
-	foreach ($numbers as $key => [$flag, $label]) {
-		$value = cachedirs_number($cfg, $key, $label);
-		if ($value !== null) array_push($args, $flag, (string)$value);
-	}
+	$pressure = cachedirs_number($cfg, 'cachePressure', 'Cache pressure');
+	if ($pressure !== null) array_push($args, '-p', (string)$pressure);
+	$interval = cachedirs_number($cfg, 'maximum', 'Interval when all folders are in memory');
+	if ($interval !== null) array_push($args, '-M', (string)$interval);
 
-	$minimum = cachedirs_number($cfg, 'minimum', 'Interval while reading folders into memory') ?? 1;
-	$maximum = cachedirs_number($cfg, 'maximum', 'Interval when all folders are in memory') ?? 10;
-	array_push($args, '-m', (string)$minimum, '-M', (string)max($minimum, $maximum));
+	/* Not on the page any more, and tuned for the scanner before version 3, so ignored when saved:
+	   mulithreaded, diskIdleTimer, scanTimeoutIdle, scanTimeoutBusy, scanTimeoutStable, minimum
+	   and ulimit. Their options still work when entered by hand. */
 
 	/* The help text used to suggest entering 'unlimited'. */
 	if (strcasecmp(trim($cfg['depth'] ?? ''), 'unlimited') === 0) $cfg['depth'] = '0';

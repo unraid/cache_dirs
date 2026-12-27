@@ -70,8 +70,16 @@ check('percent sign saved by an old version', ['100% Movies'], cachedirs_selecte
 check('escaped quotes', ['-e', 'My "Old" \\ Movies\\x', '-e', 'a\\"b'], cachedirs_split('-e "My \\"Old\\" \\\\ Movies\\x" -e \'a\\"b\''));
 check('empty argument', ['-a', ''], cachedirs_split('-a ""'));
 check('leading zero', true, has($args, '-d', '7'));
-check('maximum not below minimum', true, has(cachedirs_args(['minimum'=>'20']), '-m', '20', '-M', '20'));
-check('flags', true, count(array_intersect(['-S','-u','-T'], cachedirs_args(['suspend'=>'-S','shares'=>'-u','mulithreaded'=>'-T']))) === 3);
+/* In an onchange the ids of the fields hide functions with the same name. */
+$page = file_get_contents(__DIR__.'/../source/FolderCachingSettings.page');
+preg_match_all('/onchange="(\w+)\(/', $page, $called);
+preg_match_all('/ (?:id|name)="(\w+)"/', $page, $fields);
+check('page calls functions', 3, count($called[1]));
+check('not hidden by a field', [], array_values(array_intersect($called[1], $fields[1])));
+check('interval', true, has(cachedirs_args(['maximum'=>'20']), '-M', '20'));
+check('ignores settings that are gone', cachedirs_args([]), cachedirs_args(['mulithreaded'=>'-T','diskIdleTimer'=>'9','scanTimeoutIdle'=>'9','scanTimeoutBusy'=>'x','scanTimeoutStable'=>'9','minimum'=>'20','ulimit'=>'9']));
+check('unless entered by hand', true, has(cachedirs_args(['other'=>'-T -W 9']), '-T', '-W', '9'));
+check('flags', true, count(array_intersect(['-S','-u'], cachedirs_args(['suspend'=>'-S','shares'=>'-u']))) === 2);
 check('documented -a example', true, has(cachedirs_args(['other'=>"-a '-noleaf -name \"*Old\" -prune -o -print' -e \"My Folder\""]), '-a', '-noleaf -name "*Old" -prune -o -print', '-e', 'My Folder'));
 check('no shell expansion', true, has(cachedirs_args(['other'=>'-e $(reboot)']), '-e', '$(reboot)') || problem(['other'=>'-e $(reboot)']) !== '');
 check('attached value', true, has(cachedirs_args(['other'=>'-Z20 -u']), '-Z20', '-u'));
@@ -80,7 +88,7 @@ foreach (['as is'=>'other="-e "My \"Old\" Movies""', 'escaped'=>'other="-e \"My 
 foreach (['as is'=>'other="-e "My Movies""', 'escaped'=>'other="-e \\"My Movies\\""'] as $how => $line)
 	check("double quotes saved $how", ['-e', 'My Movies'], array_slice(cachedirs_args(cachedirs_unescape(parse_ini_string($line, false, INI_SCANNER_RAW))), -2));
 foreach (['-q', '-F', '-uq', '-L', '-C x', 'stray', '-e', "-a '-noleaf", '--help'] as $other) check("rejects $other", true, problem(['other'=>$other]) !== '');
-check('rejects bad number', true, problem(['ulimit'=>'50k']) !== '');
+check('rejects bad number', true, problem(['depth'=>'50k']) !== '');
 
 exit($failed ? 1 : 0);
 ?>

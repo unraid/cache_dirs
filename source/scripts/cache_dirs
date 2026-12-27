@@ -15,7 +15,7 @@
 #         happening the folders do not fit in memory: scan fewer levels.
 #
 # A sleeping disk is left alone unless its folders were in memory at the last scan:
-# levels are added, and incomplete scans repeated, only while the disk is awake.
+# levels are added, and what was found missing is read, only while the disk is awake.
 #
 # Written by Joe L., extended by arberg, dlandon and bergware. Version 3 is a rewrite
 # of the scanner by Lime Technology.
@@ -301,7 +301,7 @@ done
 for setting in min_depth min_pause max_pause timeout_reading timeout_busy timeout_cached; do
   (( ${!setting} > 0 )) || printf -v "$setting" '%d' 1
 done
-(( max_pause < min_pause )) && fail "the maximum number of seconds between scans must not be less than the minimum"
+(( max_pause < min_pause )) && max_pause=$min_pause
 if [ -n "$fixed_depth" ] ; then
   min_depth=$fixed_depth
   max_depth=$fixed_depth
