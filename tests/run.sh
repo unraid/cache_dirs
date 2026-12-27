@@ -38,6 +38,8 @@ within() {
 		sleep 0.5
 	done
 }
+# usage: page_says text: in the status on the settings page
+page_says() { php -r 'if (!function_exists("_")) { function _($text) { return $text; } } include "/usr/local/emhttp/plugins/dynamix.cache.dirs/include/status.php";' | grep -qF -- "$1"; }
 running() { pgrep -f "$cache_dirs( |\$)" >/dev/null; }
 settings() {
 	rm -f /var/log/cache_dirs*
@@ -301,6 +303,7 @@ $rc stop
 settings service=1 log=on 'include=*' flash=pools pools=fast maximum=1
 $rc start
 check "a star stands for all folders" within 15 state disk1 folders 3
+check "the settings page shows a disk in memory" page_says '<tr><td>disk1</td><td class="cd-state"><i class="fa fa-fw fa-check-circle green-text"></i> In memory</td>'
 php -r '$_SERVER = []; require "/usr/local/emhttp/plugins/dynamix.cache.dirs/include/diagnostics.php";' >"$work/diagnostics.zip"
 check "diagnostics can be downloaded" unzip -tqq "$work/diagnostics.zip"
 check "with the pools in use" grep -q ^/mnt/fast <(unzip -p "$work/diagnostics.zip" report.txt)
@@ -335,13 +338,21 @@ sleep 0.5
 export CACHE_DIRS_LOCK_WAIT=2
 check "does not start when another start hangs" not $plugin/event/disks_mounted
 check "but says so" grep -q "^error=.*hangs" $status
+check "also on the settings page" page_says "Not started: Another start"
 check "neither does a restart" not $rc restart
 check "nor a start" not $rc start
 check "a stop still works" $rc stop
 check "and nothing runs" not running
+printf 'fsState="Started"\nstartMode="Normal"\n' >/var/local/emhttp/var.ini
+check "a missing scanner is reported" page_says "Not running, although the array is started"
+printf 'fsState="Started"\nstartMode="Maintenance"\n' >/var/local/emhttp/var.ini
+check "but not in maintenance mode" page_says "It starts together with the array"
+printf 'fsState="Starting"\nstartMode="Normal"\n' >/var/local/emhttp/var.ini
+check "nor while the array starts" page_says "It starts together with the array"
+rm /var/local/emhttp/var.ini
 settings service=0
 check "being disabled is no error" $rc restart
-check "and none is shown" not test -e $status
+check "and none is shown" page_says "Folder caching is off"
 unset CACHE_DIRS_LOCK_WAIT
 kill $other
 settings service=1 log=on maximum=1
@@ -379,7 +390,7 @@ settings service=1 log=on adaptive=0 maximum=1
 PATH="$work:$PATH" $rc start
 check "an unreadable top level folder does not stop the others" within 10 cached disk1
 check "but it is logged" logged "cannot read all folders on /mnt/disk1"
-check "and shown on the settings page" state disk1 problem "cannot read all folders on /mnt/disk1"
+check "and shown on the settings page" page_says "Some could not be read: cannot read all folders on /mnt/disk1"
 $rc stop
 timeout -s TERM 6 $cache_dirs -F -v -M 1 >"$work/foreground"
 check "prints the log in the foreground" grep -q "disk1: .* in memory" "$work/foreground"

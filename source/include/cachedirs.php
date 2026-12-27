@@ -176,7 +176,7 @@ function cachedirs_args(array $cfg): array {
 
 	$pressure = cachedirs_number($cfg, 'cachePressure', 'Cache pressure');
 	if ($pressure !== null) array_push($args, '-p', (string)$pressure);
-	$interval = cachedirs_number($cfg, 'maximum', 'Interval when all folders are in memory');
+	$interval = cachedirs_number($cfg, 'maximum', 'Seconds between scans');
 	if ($interval !== null) array_push($args, '-M', (string)$interval);
 
 	/* Not on the page any more, and tuned for the scanner before version 3, so ignored when saved:

@@ -70,12 +70,24 @@ check('percent sign saved by an old version', ['100% Movies'], cachedirs_selecte
 check('escaped quotes', ['-e', 'My "Old" \\ Movies\\x', '-e', 'a\\"b'], cachedirs_split('-e "My \\"Old\\" \\\\ Movies\\x" -e \'a\\"b\''));
 check('empty argument', ['-a', ''], cachedirs_split('-a ""'));
 check('leading zero', true, has($args, '-d', '7'));
-/* In an onchange the ids of the fields hide functions with the same name. */
+/* In an onchange or onclick the ids and names of the fields hide functions with the same name. */
 $page = file_get_contents(__DIR__.'/../source/FolderCachingSettings.page');
-preg_match_all('/onchange="(\w+)\(/', $page, $called);
+preg_match_all('/ on(?:change|click)="(\w+)\(/', $page, $called);
 preg_match_all('/ (?:id|name)="(\w+)"/', $page, $fields);
-check('page calls functions', 3, count($called[1]));
-check('not hidden by a field', [], array_values(array_intersect($called[1], $fields[1])));
+preg_match_all("/cachedirs_(?:switch|number_input)\\(\\\$cfg, '(\w+)'/", $page, $made);
+check('page calls functions', ['done', 'openTerminal', 'showFolderList', 'showPoolList', 'tickFolders'], (function($names) { sort($names); return $names; })(array_unique($called[1])));
+check('page has fields', true, in_array('service', $made[1]) && in_array('flash', $fields[1]) && in_array('maximum', $made[1]));
+check('not hidden by a field', [], array_values(array_intersect($called[1], array_merge($fields[1], $made[1]))));
+/* What each switch saves when it is on, and when it is off. */
+preg_match_all("/cachedirs_switch\\(\\\$cfg, '(\w+)', _\\('[^']*'\\), '([^']*)', '([^']*)'\\)/", $page, $found, PREG_SET_ORDER);
+$switches = array_column($found, null, 1);
+$saved = fn($name, $on) => cachedirs_args([$name => $switches[$name][$on ? 2 : 3]]);
+check('five switches', 5, count($switches));
+check('switch service', ['1', '0'], array_slice($switches['service'], 2));
+check('switch log', true, has($saved('log', true), '-l', 'on') && has($saved('log', false), '-l', 'off'));
+check('switch suspend pauses', true, !has($saved('suspend', true), '-S') && has($saved('suspend', false), '-S'));
+check('switch shares', true, has($saved('shares', true), '-u') && !has($saved('shares', false), '-u'));
+check('switch adaptive', true, has($saved('adaptive', true), '-c') && has($saved('adaptive', false), '-D'));
 check('interval', true, has(cachedirs_args(['maximum'=>'20']), '-M', '20'));
 check('ignores settings that are gone', cachedirs_args([]), cachedirs_args(['mulithreaded'=>'-T','diskIdleTimer'=>'9','scanTimeoutIdle'=>'9','scanTimeoutBusy'=>'x','scanTimeoutStable'=>'9','minimum'=>'20','ulimit'=>'9']));
 check('unless entered by hand', true, has(cachedirs_args(['other'=>'-T -W 9']), '-T', '-W', '9'));

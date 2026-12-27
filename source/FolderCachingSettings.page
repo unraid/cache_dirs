@@ -51,46 +51,81 @@ foreach (['suspend', 'shares', 'adaptive', 'minDepth', 'depth', 'maximum', 'othe
 	if (trim($cfg[$key] ?? '') !== ($defaults[$key] ?? '')) $advanced = true;
 }
 
-/* Written by cache_dirs: why it does not run, and one file for each disk or pool. */
-$status = @parse_ini_file('/var/run/cache_dirs.status', false, INI_SCANNER_RAW) ?: [];
-$scans  = array_filter(array_map(fn($file) => @parse_ini_file($file, false, INI_SCANNER_RAW), glob('/var/run/cache_dirs/*.ini') ?: []));
-usort($scans, fn($a, $b) => strnatcmp($a['mount'], $b['mount']));
-
 /* Accept whatever cache_dirs accepts, a saved value must not keep the form from being submitted. */
-function cachedirs_number_input($cfg, $name, $default) {
+function cachedirs_number_input($cfg, $name, $label, $default) {
 	$value = trim($cfg[$name] ?? '');
 	if (!ctype_digit($value)) $value = '';
-	return "<input type=\"number\" name=\"$name\" class=\"narrow\" min=\"0\" max=\"999999999\" value=\"$value\" placeholder=\"$default\">";
+	return "<input type=\"number\" name=\"$name\" class=\"narrow\" min=\"0\" max=\"999999999\" value=\"$value\" placeholder=\"$default\" aria-label=\"$label\">";
 }
 
-function cachedirs_scan_text($scan) {
-	$states = ['cached'=>_('in memory'), 'reading'=>_('reading from disk'), 'slow'=>_('not finished, taking more time'), 'waiting'=>_('incomplete, waiting until the disk is awake'), 'paused'=>_('paused for the mover')];
-	$levels = $scan['depth'] == 9999 ? _('all levels') : sprintf(_('%s levels'), $scan['depth']);
-	/* A complete scan with a problem had to skip something, see the log. */
-	$skipped = $scan['complete'] && ($scan['problem'] ?? '') != '';
-	$color  = $scan['state'] == 'cached' && !$skipped ? 'green-text' : 'orange-text';
-	$text   = htmlspecialchars(basename($scan['mount'])).': <span class="'.$color.'">'.($states[$scan['state']] ?? '').'</span>, ';
-	if ($skipped) $text .= '<span class="orange-text">'._('some could not be read').'</span> ('.htmlspecialchars($scan['problem']).'), ';
-	return $text.sprintf(_('%s folders, %s, %s files and folders, last scan took %s seconds'), $scan['folders'], $levels, number_format((int)$scan['entries']), number_format($scan['milliseconds'] / 1000, 2));
+/* The label of a row is not tied to its field, so each field gets its name for screen readers.
+   An on/off switch. A browser sends nothing for a box without a tick, then the hidden value counts. */
+function cachedirs_switch($cfg, $name, $label, $on, $off) {
+	$checked = ($cfg[$name] ?? '') === $on ? ' checked' : '';
+	return "<input type=\"hidden\" name=\"$name\" value=\"$off\"><input type=\"checkbox\" role=\"switch\" class=\"cd-switch\" name=\"$name\" value=\"$on\" aria-label=\"$label\"$checked>";
 }
 
-function cachedirs_status_text($cfg, $status, $scans) {
-	if (isset($status['error'])) return '<span class="red-text">'._('Not started').': '.htmlspecialchars($status['error']).'</span>';
-	if ($cfg['service'] != 1) return _('Disabled');
-	if (isset($status['message'])) return htmlspecialchars($status['message']);
-	if (!$scans) return exec('pgrep -f "scripts/cache_dirs -z"') ? _('First scan is running') : _('Not running');
-	return implode('<br>', array_map('cachedirs_scan_text', $scans));
+/* A box to tick for each folder or pool. The script of the page collects them. */
+function cachedirs_boxes($names, $ticked, $present, $missing) {
+	$boxes = '';
+	/* Compare as text: PHP takes 10 and 1e1 for the same number. */
+	[$names, $ticked, $present] = array_map(fn($list) => array_map('strval', $list), [$names, $ticked, $present]);
+	foreach ($names as $name) {
+		$boxes .= '<label><input type="checkbox" value="'.htmlspecialchars(cachedirs_encode($name)).'"'.(in_array($name, $ticked, true) ? ' checked' : '').'>'
+			.htmlspecialchars($name).(in_array($name, $present, true) ? '' : ' <small class="cd-hint">'.$missing.'</small>').'</label>';
+	}
+	return $boxes;
+}
+
+function cachedirs_hint($text) {
+	return "<small class=\"cd-hint\">$text</small>";
 }
 ?>
 
+<style>
+/* Unraid 6.12 has no color variables, so each has a fallback that suits all themes. */
+.cd-hint{display:block;font-size:1.2rem;line-height:1.5;max-width:70ch;white-space:normal}
+.cd-message{margin:0;padding:1rem 8px}
+.cd-scroll{overflow-x:auto;margin-bottom:3rem}
+table.cd-status{width:100%;table-layout:auto;margin:0}
+table.cd-status td{white-space:nowrap}
+table.cd-status td.cd-state{white-space:normal;width:40%}
+table.cd-status td.cd-number{text-align:right;padding-right:8px;font-variant-numeric:tabular-nums}
+input[type=checkbox].cd-switch{-webkit-appearance:none;appearance:none;position:relative;flex:none;width:4rem;height:2.2rem;min-height:0;margin:0;padding:0;border:0;border-radius:1.1rem;background:var(--gray-500,#808080);cursor:pointer;transition:background .15s}
+input[type=checkbox].cd-switch::before{content:"";position:absolute;top:.3rem;left:.3rem;width:1.6rem;height:1.6rem;border-radius:50%;background:#fff;transition:transform .15s}
+input[type=checkbox].cd-switch:checked{background:var(--brand-orange,#ff8c2f)}
+input[type=checkbox].cd-switch:checked::before{transform:translateX(1.8rem)}
+input[type=checkbox].cd-switch:focus-visible,.cd-boxes input:focus-visible,#advanced summary:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.cd-boxes .cd-hint{display:inline}
+#poolList,#folderList{display:block;width:100%}
+.cd-boxes{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,16rem),1fr));gap:.6rem 2rem;max-width:80rem;margin-top:1rem}
+.cd-boxes label{cursor:pointer;overflow-wrap:anywhere}
+.cd-boxes input{accent-color:var(--brand-orange,#ff8c2f)}
+.cd-row{display:flex;flex-wrap:wrap;align-items:center;gap:1rem}
+.cd-row input[type=button]{margin:0}
+/* Else a long list makes the row wider than the page. */
+form[name=cache_settings] dd{min-width:0}
+/* Level with the label, whose baseline they would stand on. */
+dd>.cd-switch,dd>.cd-row{top:.5rem;margin-bottom:.5rem!important}
+dd>.cd-row{position:relative}
+#folderList .cd-row{margin-top:1rem}
+@media (max-width:768px){table.cd-status td.cd-last{display:none}table.cd-status thead td{white-space:normal;line-height:1.4}dd>.cd-switch,dd>.cd-row{top:0}}
+#advanced{margin:2rem 0}
+#advanced summary{list-style-position:inside;cursor:pointer;padding:8px 10px;font-size:1.4rem;letter-spacing:1.8px;border-bottom:1px solid var(--table-border-color,rgba(128,128,128,.4));background:var(--title-header-background-color,rgba(128,128,128,.12))}
+@media (prefers-reduced-motion:reduce){input[type=checkbox].cd-switch,input[type=checkbox].cd-switch::before{transition:none}}
+</style>
+
 <script>
+function ticked(list) {
+	return $(list + ' input:checked').map(function(){return this.value;}).get();
+}
 function prepareCache(form, submitter) {
 	/* Default discards what was entered. */
 	if (submitter && submitter.name == '#default') return true;
 	/* An empty list stands for all folders. */
 	let include = [];
 	if ($('#folderMode').val() == 'selected') {
-		include = $('#s1 option:selected').map(function(){return this.value;}).get();
+		include = ticked('#folderBoxes');
 		if (include.length == 0) {
 			swal({title:"_(Folder Caching)_", text:"_(Select at least one folder)_", type:"error"});
 			return false;
@@ -98,7 +133,7 @@ function prepareCache(form, submitter) {
 	}
 	form.elements['include'].value = include.join(',');
 	/* No pool at all is a valid choice. */
-	form.elements['pools'].value = $('#s2 option:selected').map(function(){return this.value;}).get().join(',');
+	form.elements['pools'].value = ticked('#poolBoxes').join(',');
 	return true;
 }
 /* Not named like the fields: in the onchange of a field, their ids hide functions of that name. */
@@ -108,24 +143,35 @@ function showFolderList() {
 function showPoolList() {
 	$('#poolList').toggle($('#poolMode').val() == 'pools');
 }
-function showAdvanced() {
-	$('#advanced').toggle($('#advancedMode').val() == '1');
+function tickFolders(on) {
+	$('#folderBoxes input').prop('checked', on).first().trigger('change');
+}
+let lastStatus = '';
+function refreshStatus() {
+	if (document.hidden) return;
+	$.get('/plugins/<?=CACHE_DIRS_PLUGIN?>/include/status.php', function(html) {
+		/* Anything without cd- is a login page. And leave alone what did not change, someone may be copying it. */
+		if (html == lastStatus || !html.includes('cd-')) return;
+		lastStatus = html;
+		$('#cachedirs_status').html(html);
+	});
 }
 $(function() {
-	let size = Math.max(window.innerHeight-$('#folderMode').offset().top-150,150);
-	/* The lists must be visible while their width is determined. */
-	$('#s1,#s2').dropdownchecklist({maxDropHeight:size, width:300, explicitClose:'..._(close)_'});
 	showFolderList();
 	showPoolList();
-	showAdvanced();
 	/* The browser cannot point at a wrong number while it is hidden, and Apply would seem dead. */
 	document.forms['cache_settings'].addEventListener('invalid', function() {
-		$('#advancedMode').val('1');
-		showAdvanced();
+		document.getElementById('advanced').open = true;
 	}, true);
+	setInterval(refreshStatus, 5000);
 	showStatus('cache_dirs');
 });
 </script>
+
+<div class="title nocontrol"><span class="left"><i class="fa fa-heartbeat title"></i>_(Status)_</span><span class="right bitstream"><?=htmlspecialchars(preg_replace('/.*: /', '', trim(exec(CACHE_DIRS_SCRIPT." -V"))))?></span></div>
+<div id="cachedirs_status" class="cd-scroll"><?include DOCROOT."/plugins/".CACHE_DIRS_PLUGIN."/include/status.php"?></div>
+
+<div class="title nocontrol"><span class="left"><i class="fa fa-sliders title"></i>_(Settings)_</span></div>
 
 <form markdown="1" name="cache_settings" method="POST" action="/update.php" target="progressFrame" onsubmit="return prepareCache(this, event.submitter)">
 <input type="hidden" name="#file" value="<?=CACHE_DIRS_CFG_FILE;?>">
@@ -135,11 +181,12 @@ $(function() {
 <input type="hidden" name="pools" value="<?=htmlspecialchars($cfg['pools'] ?? '')?>">
 <!-- Enter activates the first submit button of a form, which must not be Default. -->
 <input type="submit" name="#apply" value="_(Apply)_" style="display:none" tabindex="-1" aria-hidden="true">
-<div class="bitstream" style="position:absolute;right:0;"><?=trim(exec(CACHE_DIRS_SCRIPT." -V"))?></div>
 
-:cachedirs_info_plug:
-> Folder Caching Info
->
+_(Folder caching)_:
+: <?=cachedirs_switch($cfg, 'service', _('Folder caching'), '1', '0')?>
+  <?=cachedirs_hint(_('Keeps file and folder names in memory, so that looking through folders does not wake your disks.'))?>
+
+:cachedirs_function_plug:
 > Folder caching keeps the names and details of your files in memory. Listing a folder then needs no disk access, so it is fast and does not spin up a disk.
 >
 > Linux forgets this information when it needs the memory for something else. Folder caching therefore walks through your folders again and again. After each scan it checks whether that scan had to read from the disk. If so, the folders were not all in memory, and it scans again right away. If that keeps happening they do not fit in memory, and with adaptive depth it goes back to fewer folder levels.
@@ -147,36 +194,20 @@ $(function() {
 > It cannot know beforehand that Linux forgot something, so in that case one scan may still wake a disk. A disk that is asleep is never woken to add levels, or to read again what was found missing.
 >
 > The fewer files there are to remember, the more likely they stay in memory.
-:end
-
-_(Status)_:
-: <span id="cachedirs_status" class="inline-block"><?=cachedirs_status_text($cfg, $status, $scans)?></span>
-
-:cachedirs_status_plug:
-> What folder caching was doing on each disk and pool when this page was opened. Flash storage is listed only if you chose to scan it.
-:end
-
-_(Folder caching function)_:
-: <select name="service"><?=mk_option($cfg['service'], "0", _("Disabled"))?>
-    <?=mk_option($cfg['service'], "1", _("Enabled"))?>
-  </select>
-
-:cachedirs_function_plug:
+>
+> The table at the top shows what folder caching is doing on each disk and pool. Flash storage is listed only if you chose to scan it.
+>
 > Select whether folder caching is enabled or disabled. Caching will only effectively occur when the array is started.
 > The caching function is automatically restarted or stopped when the array goes online or offline.
 :end
 
 _(Storage to scan)_:
-: <span class="inline-block"><select name="flash" id="poolMode" onchange="showPoolList()">
+: <select name="flash" id="poolMode" aria-label="_(Storage to scan)_" onchange="showPoolList()">
   <?=mk_option($cfg['flash'] ?? '', "", _("Hard disks"))?>
   <?=mk_option($cfg['flash'] ?? '', "-f", _("Hard disks and flash storage"))?>
   <?=mk_option($cfg['flash'] ?? '', "pools", _("Array and chosen pools"))?>
   </select>
-  <span id="poolList"><select id="s2" style="display:none" multiple>
-  <?foreach ($pools as $pool):?>
-    <option value="<?=htmlspecialchars(cachedirs_encode($pool))?>"<?=in_array($pool, $chosen) ? ' selected' : ''?>><?=htmlspecialchars($pool)?><?=in_array($pool, $mounted) ? '' : ' ('._('not mounted now').')'?></option>
-  <?endforeach;?>
-  </select></span></span>
+  <span id="poolList"><span id="poolBoxes" class="cd-boxes" role="group" aria-label="_(Pools)_"><?=cachedirs_boxes($pools, $chosen, $mounted, _('not mounted now')) ?: cachedirs_hint(_('There are no pools.'))?></span></span>
 
 :cachedirs_flash_plug:
 > **Hard disks** scans the hard disks of the array, and each pool with at least one hard disk.
@@ -187,15 +218,11 @@ _(Storage to scan)_:
 :end
 
 _(Included folders)_:
-: <span class="inline-block"><select id="folderMode" onchange="showFolderList()">
+: <select id="folderMode" aria-label="_(Included folders)_" onchange="showFolderList()">
   <?=mk_option($selected ? "selected" : "all", "all", _("All"))?>
   <?=mk_option($selected ? "selected" : "all", "selected", _("Selected"))?>
   </select>
-  <span id="folderList"><select id="s1" style="display:none" multiple>
-  <?foreach ($folders as $folder):?>
-    <option value="<?=htmlspecialchars(cachedirs_encode($folder))?>"<?=!$selected || in_array($folder, $selected) ? ' selected' : ''?>><?=htmlspecialchars($folder)?><?=in_array($folder, $found) ? '' : ' ('._('not on a scanned disk').')'?></option>
-  <?endforeach;?>
-  </select></span></span>
+  <span id="folderList"><span class="cd-row"><input type="button" value="_(Tick all)_" onclick="tickFolders(true)"><input type="button" value="_(Tick none)_" onclick="tickFolders(false)"></span><span id="folderBoxes" class="cd-boxes" role="group" aria-label="_(Included folders)_"><?=cachedirs_boxes($folders, $selected ?: $folders, $found, _('not on a scanned disk'))?></span></span>
 
 :cachedirs_included_folders_plug:
 > **All** caches every top level folder, including folders created later. Only <?=implode(', ', array_map(fn($name) => "`$name`", CACHEDIRS_SKIP))?> are left out.
@@ -203,8 +230,9 @@ _(Included folders)_:
 > **Selected** caches just the folders you select. Fewer folders need less memory and are more likely to stay cached. A selected folder marked *not on a scanned disk* is on flash storage only, or its disk is missing. It stays selected and is cached whenever it is found.
 :end
 
-_(Cache pressure of directories on system)_:
-: <?=cachedirs_number_input($cfg, 'cachePressure', '10')?><span class="orange-text">_(Important - check HELP if disks spin up)_</span>
+_(Cache pressure)_:
+: <?=cachedirs_number_input($cfg, 'cachePressure', _('Cache pressure'), '10')?>
+  <?=cachedirs_hint(_('A lower number keeps folders in memory longer. Try 1 if disks still wake up, but read the help before you use 0.'))?>
 
 :cachedirs_pressure_plug:
 > How eagerly Linux forgets file and folder information when it needs memory (default 10, Linux itself uses 100). If the log often reports reading from disk, try 1. If the system runs out of memory, use a higher value.
@@ -215,12 +243,8 @@ _(Cache pressure of directories on system)_:
 :end
 
 _(Logging)_:
-: <select name="log">
-  <?=mk_option($cfg['log'], "off", _("Disabled"))?>
-  <?=mk_option($cfg['log'], "on", _("Enabled"))?>
-  </select>
-  <?if (is_file('/var/log/cache_dirs.log')):?><input type="button" value="_(Show log)_" onclick="openTerminal('log','cache_dirs','cache_dirs.log')"><?endif;?>
-  <input type="button" value="_(Get diagnostics)_" onclick="location.href='/plugins/<?=CACHE_DIRS_PLUGIN?>/include/diagnostics.php'">
+: <span class="cd-row"><?=cachedirs_switch($cfg, 'log', _('Logging'), 'on', 'off')?>
+  <?if (is_file('/var/log/cache_dirs.log')):?><input type="button" value="_(Show log)_" onclick="openTerminal('log','cache_dirs','cache_dirs.log')"><?endif;?><input type="button" value="_(Get diagnostics)_" onclick="location.href='/plugins/<?=CACHE_DIRS_PLUGIN?>/include/diagnostics.php'"></span>
 
 :cachedirs_logging_plug:
 > Select whether logging is enabled or disabled. The log /var/log/cache_dirs.log tells when folders were read from disk and when the depth changed.
@@ -229,73 +253,59 @@ _(Logging)_:
 > To report a problem, enable logging for a while. Then **Get diagnostics** gives you a zip file with this log, your settings, and the state of the disks and memory. Look through it before you share it, it contains folder names.
 :end
 
-_(Advanced settings)_:
-: <select id="advancedMode" onchange="showAdvanced()">
-  <?=mk_option($advanced ? "1" : "0", "0", _("Hidden"))?>
-  <?=mk_option($advanced ? "1" : "0", "1", _("Shown"))?>
-  </select>
+<?='<details id="advanced"'.($advanced ? ' open' : '').'><summary>'._('Advanced settings').'</summary>'?>
 
-:cachedirs_advanced_plug:
-> The scanner finds out by itself what suits each disk, so normally there is nothing to change here. These settings are shown from the start when one of them is not at its default. They work even while they are hidden.
-:end
-
-<div markdown="1" id="advanced">
-_(Suspend during 'Mover' process)_:
-: <select name="suspend">
-  <?=mk_option($cfg['suspend'], "-S", _("No"))?>
-  <?=mk_option($cfg['suspend'], "", _("Yes"))?>
-  </select>
+_(Pause while the mover runs)_:
+: <?=cachedirs_switch($cfg, 'suspend', _('Pause while the mover runs'), '', '-S')?>
 
 :cachedirs_suspend_plug:
 > Pause while the mover is running, so it has the disks for itself.
 :end
 
-_(Scan user shares (/mnt/user))_:
-: <select name="shares" >
-  <?=mk_option($cfg['shares'], "", _("No"))?>
-  <?=mk_option($cfg['shares'], "-u", _("Yes"))?>
-  </select><span class="orange-text">_(Important - check HELP if disks spin up)_</span>
+_(Scan user shares)_:
+: <?=cachedirs_switch($cfg, 'shares', _('Scan user shares'), '-u', '')?>
+  <?=cachedirs_hint(_('Rarely needed, and takes much more processor time.'))?>
 
 :cache_dirs_shares_plug:
 > Also scan /mnt/user, once the folders on all disks are in memory. This needs much more processor time and is normally not necessary. Try it if disks still spin up when you open a user share.
 :end
 
-_(Use Adaptive depth)_:
-: <select name="adaptive">
-  <?=mk_option($cfg['adaptive'], "1", _("Adaptive"))?>
-  <?=mk_option($cfg['adaptive'], "0", _("Fixed"))?>
-  </select>
+_(Adaptive depth)_:
+: <?=cachedirs_switch($cfg, 'adaptive', _('Adaptive depth'), '1', '0')?>
+  <?=cachedirs_hint(_('Finds out for each disk how many folder levels stay in memory. When off, it always scans down to the maximum.'))?>
 
 :cachedirs_adaptive_depth_plug:
-> **Adaptive** starts at the minimum depth and adds one level at a time, for each disk separately, as long as everything stays in memory. If it does not, it goes back to fewer levels and tries again after an hour. If that fails too, it waits twice as long each time, up to a day.
+> **On** starts at the minimum depth and adds one level at a time, for each disk separately, as long as everything stays in memory. If it does not, it goes back to fewer levels and tries again after an hour. If that fails too, it waits twice as long each time, up to a day.
 >
-> **Fixed** always scans to the maximum depth.
+> **Off** always scans to the maximum depth.
 :end
 
-_(Minimum level depth)_ (_(for adaptive depth)_):
-: <?=cachedirs_number_input($cfg, 'minDepth', '4')?>
+_(Minimum depth)_:
+: <?=cachedirs_number_input($cfg, 'minDepth', _('Minimum depth'), '4')?>
+  <?=cachedirs_hint(_('Adaptive depth starts with this many levels.'))?>
 
 :cachedirs_min_level_plug:
 > Sets the minimum folder level for the adaptive scan (user-share > child folder > grand child is two levels). Default is 4.
 :end
 
-_(Maximum level depth)_:
-: <?=cachedirs_number_input($cfg, 'depth', _('unlimited'))?>
+_(Maximum depth)_:
+: <?=cachedirs_number_input($cfg, 'depth', _('Maximum depth'), _('unlimited'))?>
 
 :cachedirs_max_level_plug:
 > Sets the maximum folder levels for the scan (parent > child folder > grand child). Leave empty or set to 0 for unlimited.
 :end
 
-_(Interval when all folders are in memory)_ (_(sec)_):
-: <?=cachedirs_number_input($cfg, 'maximum', '10')?>
+_(Seconds between scans)_:
+: <?=cachedirs_number_input($cfg, 'maximum', _('Seconds between scans'), '10')?>
+  <?=cachedirs_hint(_('Once everything is in memory.'))?>
 
 :cachedirs_max_interval_plug:
 > Time between scans when everything is in memory. A longer interval needs less processor time, but Linux is more likely to forget the folders in between. Default is 10.
 :end
 
 _(User defined options)_:
-: <input type="text" name="other" class="narrow" maxlength="200" value="<?=htmlspecialchars($cfg['other'])?>" placeholder="_(User defined options)_"><span class="orange-text">_(Check HELP for filter example)_</span>
-_(or see)_ <u><a href="https://forums.unraid.net/topic/4351-cache_dirs-an-attempt-to-keep-directory-entries-in-ram-to-prevent-disk-spin-up/" target="_blank">_(Unraid forum)_</a></u>
+: <input type="text" name="other" aria-label="_(User defined options)_" maxlength="200" value="<?=htmlspecialchars($cfg['other'])?>">
+  <?=cachedirs_hint(_('Extra options for the script. The help has examples.'))?>
 
 :cachedirs_user_defined_plug:
 > The cache_dirs script has additional options which may be used.
@@ -315,7 +325,7 @@ _(or see)_ <u><a href="https://forums.unraid.net/topic/4351-cache_dirs-an-attemp
 > To leave out a top level folder use -e, as in <span class="strong orange-text">-e "My Folder"</span>
 :end
 
-</div>
+<?='</details>'?>
 
 <input type="submit" formnovalidate name="#default" value="_(Default)_">
 : <span><input type="submit" name="#apply" value="_(Apply)_"><input type="button" value="_(Done)_" onclick="done()"></span>
