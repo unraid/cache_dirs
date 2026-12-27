@@ -138,6 +138,11 @@ view_files='/(\.DS_Store|desktop\.ini|Thumbs\.db|folder\.(jpg|png|ico))$'
 view_files_pause=${CACHE_DIRS_VIEW_PAUSE:-300}    # shorter in the tests
 largest_view_file=1048576
 most_view_files=67108864
+# The lists of their names are in /run, which has 128 MB for the whole system. After this much, the
+# rest is not looked at. That is enough for tens of thousands.
+most_view_names=4194304
+# After a failure, look at the unassigned drives again after this many seconds
+unassigned_retry=${CACHE_DIRS_DRIVE_RETRY:-60}
 
 note() {
   (( foreground && print_log )) && echo "$*"
@@ -377,7 +382,7 @@ for path in "${exclude_paths[@]}"; do
 done
 # find knows from the folder what is a file, and does not look at its inode unless asked to.
 # But a folder listing needs the inodes, so test something that is only found there.
-# No inode has 0 links, so -prune never runs. It is there because find 4.9 (Unraid 6.12)
+# No inode has 0 links, so -prune never runs. It is there because find 4.9 (our test machine)
 # otherwise swaps both sides of the comma, and then prints nothing.
 find_args=(-ignore_readdir_race -nowarn -links 0 -prune , "(" "${skip_args[@]}" "(" "${find_args[@]}" ")" ")")
 # find reports a bad expression just like an unreadable folder, so rule that out first
@@ -609,12 +614,12 @@ scan() {
 }
 
 # Keep the contents of small files in memory too, once their names are, see view_files.
-# This never wakes a disk: while it sleeps only what is still in memory is used again, so that
-# Linux keeps it. And it must not keep a disk from falling asleep: when the files do not stay in
+# This does not wake a disk: while it sleeps only what is still in memory is used again, so that
+# Linux keeps it. That can change between the look and the use, but it takes only a moment. And it must not keep a disk from falling asleep: when the files do not stay in
 # memory, wait four times as long before the next look, up to a day. When they do, half as long.
 # A look at a sleeping disk reads nothing in any case, so that says nothing about the files.
 read_view_files() {
-  local mode size name i before asleep=0 total=0 files=() cached=() expected=$(( depth != view_files_depth ))
+  local mode size name before asleep=0 total=0 kept=0 names=0 expected=$(( depth != view_files_depth ))
   view_files_read=$SECONDS view_files_depth=$depth
   count_own_reads ; before=$own_reads
   : > "$state.files"
@@ -625,27 +630,28 @@ read_view_files() {
   while read -r mode size name; do
     # Only regular files, reading a pipe could take forever
     (( (16#$mode & 16#f000) == 16#8000 && size > 0 )) || continue
+    (( (names += ${#name} + 1) <= most_view_names )) || break
     (( view_files_found++ ))
     printf '%s\0' "$name" >&3
     (( size <= largest_view_file && total + size <= most_view_files )) || continue
-    files+=("$name")
-    (( total += size ))
+    # Not in an array: with very many files it would not fit in the memory limit
+    printf '%s\0' "$name" >&4
+    (( kept++, total += size ))
   done < <(timeout "$timeout_cached" find "${paths[@]}" -maxdepth "$depth" "${find_args[@]}" 2>/dev/null |
-    grep -aiE "$view_files" | tr '\n' '\0' | xargs -0 -r stat -c '%f %s %n' 2>/dev/null) 3> "$state.files"
+    grep -aiE "$view_files" | tr '\n' '\0' | xargs -0 -r stat -c '%f %s %n' 2>/dev/null) 3> "$state.files" 4> "$state.small"
   is_asleep && asleep=1
-  if (( asleep && ${#files[@]} )) ; then
-    mapfile -t cached < <(printf '%s\0' "${files[@]}" | xargs -0 fincore -b -n -r -o RES,SIZE 2>/dev/null)
+  if (( asleep && kept )) ; then
+    xargs -0 fincore -b -n -r -o RES,SIZE < "$state.small" > "$state.sizes" 2>/dev/null
     # One line for each file, unless one is gone
-    if (( ${#cached[@]} == ${#files[@]} )) ; then
-      for i in "${!files[@]}"; do
-        read -r total size <<<"${cached[i]}"
-        (( total >= size )) || unset "files[i]"
-      done
-    else
-      files=()
-    fi
+    (( $(wc -l < "$state.sizes") == kept )) || : > "$state.small"
+    kept=0
+    while IFS= read -r -d '' name <&3 && read -r total size <&4; do
+      (( total >= size )) && printf '%s\0' "$name" && (( ++kept ))
+    done 3< "$state.small" 4< "$state.sizes" > "$state.new"
+    mv -f "$state.new" "$state.small"
   fi
-  (( ${#files[@]} )) && printf '%s\0' "${files[@]}" | timeout "$timeout_reading" xargs -0 cat -- >/dev/null 2>&1
+  (( kept )) && timeout "$timeout_reading" xargs -0 cat -- < "$state.small" >/dev/null 2>&1
+  rm -f "$state".{small,sizes}
   (( one_at_a_time )) && flock -u 8
   count_own_reads
   if [ "$own_reads" = "$before" ] ; then
@@ -654,13 +660,13 @@ read_view_files() {
     (( view_files_wait = view_files_wait * 4 < 86400 ? view_files_wait * 4 : 86400 ))
     note "$mount: small files for Finder and Explorer did not stay in memory, next look in $view_files_wait s"
   fi
-  if (( ${#files[@]} != view_files_kept )) ; then
-    view_files_kept=${#files[@]}
+  if (( kept != view_files_kept )) ; then
+    view_files_kept=$kept
     note "$mount: also keeping $view_files_kept small files for Finder and Explorer in memory"
   fi
   if (( is_zfs )) ; then
     # ZFS does not tell what it has in memory. We have just read them, unless the disk sleeps.
-    view_files_cached=${#files[@]}
+    view_files_cached=$kept
     (( asleep )) && view_files_cached=""
   fi
 }
@@ -680,7 +686,7 @@ count_view_files() {
 write_state() {
   printf '%s="%s"\n' mount "$mount" state "$1" depth "$depth" folders "${#folders[@]}" entries "$entries" complete "$complete" \
     problem "${problem//[\"$'\n']/ }" milliseconds "$milliseconds" scanned "$scanned" \
-    view_files "$view_files_found" view_files_cached "$view_files_cached" > "$state.new" && mv -f "$state.new" "$state.ini"
+    view_files "$view_files_found" view_files_cached "$view_files_cached" pid "$BASHPID" > "$state.new" && mv -f "$state.new" "$state.ini"
   # Log what changed, not every scan
   if [[ "$1" != cached || "$1 $depth" != "$logged" || "$problem" != "$logged_problem" ]] ; then
     case "$1" in
@@ -875,7 +881,7 @@ keep_user_shares_cached() {
 # They come and go while we run. Each one has a worker of its own, in unassigned_workers, and its
 # disks are in unassigned_disks.
 declare -A unassigned_workers=() unassigned_disks=()
-unassigned_seen=unknown unassigned_events="" unassigned_watcher="" unassigned_markers=""
+unassigned_seen=unknown unassigned_again=0 unassigned_problems="" unassigned_events="" unassigned_watcher="" unassigned_markers=""
 
 # Before it unmounts a drive, Unassigned Devices creates a file named after the partition. It
 # ignores one that is older than five minutes, and so do we.
@@ -916,11 +922,20 @@ end_unassigned() {
   for mount; do
     kill_with_children "${unassigned_workers[$mount]}"
     # Not everything after the dot, another drive can have a name that goes on there
-    rm -f "$state_dir/disks:${mount##*/}".{ini,new,files,count,error}
+    rm -f "$state_dir/disks:${mount##*/}".{ini,new,files,small,sizes,count,error}
     # Single quotes: unset expands the name once more, and a drive may be called $(reboot)
     unset 'unassigned_workers[$mount]' 'unassigned_disks[$mount]'
     note "$mount: no longer scanned"
   done
+}
+
+# It may work later, so try again. But report the same problem only once.
+# usage: retry_unassigned problem
+retry_unassigned() {
+  unassigned_again=$(( SECONDS + unassigned_retry ))
+  [[ "$unassigned_problems" == *"$1"$'\n'* ]] && return
+  unassigned_problems+="$1"$'\n'
+  report "$1"
 }
 
 # Start and end workers, so that there is one for each drive that is mounted now
@@ -936,15 +951,26 @@ follow_unassigned() {
   now=$(awk '$2 ~ "^/mnt/disks/" { print $1, $2, $3 }' /proc/mounts)
   # When it cannot be unmounted the list stays the same, but we have to start again
   (( ${#unmounting[@]} )) && now+=" unmounting ${unmounting[*]}"
-  [ "$now" = "$unassigned_seen" ] && return
-  unassigned_seen=$now
+  if [ "$now" != "$unassigned_seen" ] ; then
+    unassigned_problems=""
+  elif (( ! unassigned_again || SECONDS < unassigned_again )) ; then
+    return
+  fi
+  unassigned_seen=$now unassigned_again=0
   if [ -n "$now" ] ; then
     if ! list=$(ulimit -v unlimited ; php "$helper" unassigned 2>&1) ; then
-      report "Cannot determine the unassigned drives. $list"
+      retry_unassigned "Cannot determine the unassigned drives. $list"
       return
     fi
     while IFS=$'\t' read -r mount disks; do
-      [ -n "$mount" ] && ! is_skipped "$mount" && found[$mount]=$disks
+      [ -n "$mount" ] && ! is_skipped "$mount" || continue
+      if [ -z "$disks" ] ; then
+        retry_unassigned "Cannot determine the disks of $mount"
+        # When it is scanned already, go on with that
+        disks=${unassigned_disks[$mount]}
+        [ -n "$disks" ] || continue
+      fi
+      found[$mount]=$disks
     done <<<"$list"
   fi
   for mount in "${!unassigned_workers[@]}"; do
@@ -955,7 +981,7 @@ follow_unassigned() {
     # shellcheck disable=SC2086 # device names have no spaces
     is_unmounting ${found[$mount]} && continue
     if ! stop_access_times "$mount" ; then
-      report "Not caching $mount, because each scan would write to it"
+      retry_unassigned "Not caching $mount, because each scan would write to it"
       continue
     fi
     report "Caching on $mount"

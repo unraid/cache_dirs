@@ -68,16 +68,16 @@ function cachedirs_mounts(array $disks, bool $mounted = true, bool $flash = fals
 
 /* The disks behind a block device: /dev/sdb1 is on sdb, an encrypted one on what it is made from.
  * An image is a file on some other disk, so there is no disk of its own. The tests have only images. */
-function cachedirs_disks_behind(string $name): array {
-	$path = realpath("/sys/class/block/$name");
+function cachedirs_disks_behind(string $name, string $sys = '/sys/class/block'): array {
+	$path = realpath("$sys/$name");
 	if ($name === '' || !$path) return [];
-	if ($parts = glob("$path/slaves/*")) return array_merge(...array_map(fn($part) => cachedirs_disks_behind(basename($part)), $parts));
-	if (is_file("$path/partition")) return [basename(dirname($path))];
+	if ($parts = glob("$path/slaves/*")) return array_merge(...array_map(fn($part) => cachedirs_disks_behind(basename($part), $sys), $parts));
+	if (is_file("$path/partition")) return cachedirs_disks_behind(basename(dirname($path)), $sys);
 	return is_dir("$path/loop") && !getenv('CACHE_DIRS_TEST_LOOP') ? [] : [$name];
 }
 
 /* The drives that Unassigned Devices has mounted, with their disks. $table is /proc/mounts.
- * Network shares and images are left out. */
+ * Network shares and images are left out. No disks means that they could not be determined. */
 function cachedirs_unassigned(string $table): array {
 	$mounts = [];
 	foreach (explode("\n", $table) as $line) {
@@ -86,7 +86,8 @@ function cachedirs_unassigned(string $table): array {
 		unset($mounts[$mount]);
 		$names = [];
 		if ($type === 'zfs') {
-			exec('zpool list -vHLP '.escapeshellarg(explode('/', $source)[0]).' 2>/dev/null', $list);
+			exec('zpool list -vHLP '.escapeshellarg(explode('/', $source)[0]).' 2>/dev/null', $list, $failed);
+			if ($failed) $mounts[$mount] = [];
 			foreach (preg_grep('#^\s+/dev/#', $list) as $member) $names[] = basename(strtok(trim($member), "\t "));
 			$list = [];
 		} elseif (strncmp($source, '/dev/', 5) === 0) {
@@ -94,7 +95,7 @@ function cachedirs_unassigned(string $table): array {
 			/* All members, when there are several. */
 			if ($type === 'btrfs') foreach (glob("/sys/fs/btrfs/*/devices/$names[0]") as $member) $names = array_map('basename', glob(dirname($member).'/*'));
 		}
-		$disks = array_unique(array_merge([], ...array_map('cachedirs_disks_behind', $names)));
+		$disks = array_unique(array_merge([], ...array_map(fn($name) => cachedirs_disks_behind($name), $names)));
 		if ($disks) $mounts[$mount] = array_values($disks);
 	}
 	return $mounts;

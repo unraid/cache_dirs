@@ -54,6 +54,12 @@ function cachedirs_row(array $scan, bool $view_files): string {
 	if ($scan['complete'] && $problem != '') {
 		[$icon, $color, $text] = ['fa-warning', 'orange-text', _('Some could not be read').': '.htmlspecialchars($problem)];
 	}
+	/* What it wrote last says nothing when it was killed, or ran out of memory. A normal stop removes
+	   the lock file first. */
+	$pid = $scan['pid'] ?? '';
+	if ($pid !== '' && !str_contains((string)@file_get_contents("/proc/$pid/cmdline"), 'cache_dirs') && file_exists('/var/lock/cache_dirs.LCK')) {
+		[$icon, $color, $text] = ['fa-times-circle', 'red-text', _('Stopped unexpectedly. Turn folder caching off and on again.')];
+	}
 	$levels = $scan['depth'] == 9999 ? _('All') : htmlspecialchars($scan['depth']);
 	return '<tr><td>'.htmlspecialchars(substr($scan['mount'], strlen('/mnt/'))).'</td>'
 		."<td class=\"cd-state\"><i class=\"fa fa-fw $icon $color\"></i> $text</td>"

@@ -93,6 +93,14 @@ if ((!locked)) && [[ $1 != stop ]]; then
 	echo "error=\"$error\"" >$status
 	exit 1
 fi
+# But when it goes on later, that start must not launch a scanner any more. What it has launched
+# already is ended below.
+if ((!locked)); then
+	for tries in {1..20}; do
+		pkill -KILL -f '^[^ ]*bash [^ ]*/rc\.cachedirs (start|array_start|restart)$' || break
+		sleep 0.1
+	done
+fi
 
 case "$1" in
 	'start')
