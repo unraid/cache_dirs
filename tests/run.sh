@@ -361,6 +361,24 @@ check "reads no small files when that is off" not in_memory "$view"
 check "and shows none" not page_says "Folder view files"
 $rc stop
 rm "$view" $large /mnt/disk1/Music/desktop.ini
+# Very many, with long names. Links to one file, so that they take no space
+many=/mnt/disk1/Music/many
+php -r '[, $many] = $argv; mkdir($many); file_put_contents("$many/file", "x"); for ($i = 0; $i < 40000; $i++) { $folder = "$many/".($i % 200)."/".str_pad((string)$i, 220, "x"); mkdir($folder, 0777, true); link("$many/file", "$folder/desktop.ini"); }' $many
+settings service=1 log=on adaptive=0 maximum=1
+$rc start
+check "keeps as many small files in memory as it can list" within 60 logged "disk1: also keeping 1[0-9]\{4\} small files"
+check "shows them" within 15 page_says ",$(sed -n 's/.*disk1: also keeping ..\(...\) small.*/\1/p' /var/log/cache_dirs.log) in memory"
+check "in a list that is not too large" test "$(stat -c %s /var/run/cache_dirs/disk1.files)" -le 4194304
+$rc stop
+rm /var/log/cache_dirs.log
+spundown 1
+$rc start
+check "also while the disk sleeps" within 60 logged "disk1: also keeping 1[0-9]\{4\} small files"
+check "and goes on scanning" within 15 cached disk1
+check "without lists it does not need" not test -e /var/run/cache_dirs/disk1.small
+$rc stop
+spundown 0
+rm -r $many
 settings service=1 log=on "other=-p 0"
 $rc start
 check "never sets a cache pressure of 0" grep -qx 1 $pressure
@@ -440,6 +458,20 @@ check "neither does a restart" not $rc restart
 check "nor a start" not $rc start
 check "a stop still works" $rc stop
 check "and nothing runs" not running
+kill $other
+# A start that hangs before it launches the scanner, and goes on after the stop
+printf '#!/bin/bash\n[[ $2 != args ]] || until test -e "%s/go_on"; do sleep 0.2; done\nexec %s "$@"\n' "$work" "$(command -v php)" >"$work/php"
+chmod +x "$work/php"
+rm -f $status
+PATH="$work:$PATH" $rc start &
+other=$!
+sleep 1
+check "a stop ends a start that hangs" $rc stop
+touch "$work/go_on"
+sleep 3
+check "for good" not running
+rm "$work/php" "$work/go_on"
+wait $other
 printf 'fsState="Started"\nstartMode="Normal"\n' >/var/local/emhttp/var.ini
 check "a missing scanner is reported" page_says "Not running, although the array is started"
 printf 'fsState="Started"\nstartMode="Maintenance"\n' >/var/local/emhttp/var.ini
@@ -451,7 +483,6 @@ settings service=0
 check "being disabled is no error" $rc restart
 check "and none is shown" page_says "Folder caching is off"
 unset CACHE_DIRS_LOCK_WAIT
-kill $other
 settings service=1 log=on maximum=1
 PATH="$work:$PATH" $rc start &
 other=$!
@@ -644,6 +675,30 @@ check "and comes back" within 15 cached disks:USB_Stick
 check "without it all the time" not pgrep -f "inotifywait.*unassigned.devices"
 $rc stop
 umount $usb
+# The list of drives fails at first, then the mount option
+printf '#!/bin/bash\n[[ $2 == unassigned && -e "%s/no_list" ]] && { echo no list; exit 1; }\n[[ $2 == unassigned && -e "%s/no_disks" ]] && { printf "/mnt/disks/USB_Stick\\t\\n"; exit; }\nexec %s "$@"\n' "$work" "$work" "$(command -v php)" >"$work/php"
+printf '#!/bin/bash\n[[ -e "%s/no_mount" ]] && exit 1\nexec %s "$@"\n' "$work" "$(command -v mount)" >"$work/mount"
+chmod +x "$work/php" "$work/mount"
+rm -f "$work/find"
+touch "$work/no_list" "$work/no_disks" "$work/no_mount"
+usb_mount
+export CACHE_DIRS_DRIVE_RETRY=1
+settings service=1 log=on maximum=1 unassigned=-x
+PATH="$work:$PATH" $rc start
+check "says that it has no list of drives" within 10 logged "Cannot determine the unassigned drives. no list"
+sleep 12
+check "only once" test "$(grep -c "Cannot determine" /var/log/cache_dirs.log)" = 1
+rm "$work/no_list"
+check "nor scans one with unknown disks" within 15 logged "Cannot determine the disks of $usb"
+rm "$work/no_disks"
+check "tries again" within 15 logged "Not caching $usb"
+check "but does not scan a drive that it would write to" not row
+rm "$work/no_mount"
+check "until that works too" within 15 cached disks:USB_Stick
+unset CACHE_DIRS_DRIVE_RETRY
+$rc stop
+rm "$work/php" "$work/mount"
+umount $usb
 cp /var/local/emhttp/disks.ini "$work/disks.ini"
 : >/var/local/emhttp/disks.ini
 settings service=1 log=on maximum=1 unassigned=-x
@@ -691,6 +746,18 @@ other=$!
 sleep 3
 $cache_dirs -q >/dev/null
 check "being stopped by another is no error" wait $other
+settings service=1 log=on maximum=1
+$rc start
+within 15 cached disk1
+within 15 cached disk2
+check "shows no worker as stopped" not page_says "Stopped unexpectedly"
+kill -KILL "$(sed -n 's/^pid="\(.*\)"/\1/p' /var/run/cache_dirs/disk1.ini)"
+check "shows one that was killed" within 5 page_says "Stopped unexpectedly"
+check "and that the others go on" page_says "In memory"
+mv /var/lock/cache_dirs.LCK "$work/lock"
+check "but not while it is stopped" not page_says "Stopped unexpectedly"
+mv "$work/lock" /var/lock/cache_dirs.LCK
+$rc stop
 settings service=1 log=on maximum=0 'other=-m 0'
 $rc start
 check "no pause at all becomes a second" within 10 cached disk1

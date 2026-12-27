@@ -103,7 +103,7 @@ The status shows for each disk what is in memory, live. Before, you had to read 
 
 ## Install
 
-You need Unraid 6.12 or later.
+You need Unraid 7.0.0 or later.
 
 1. Open the **Apps** tab and search for **Dynamix Cache Directories**.
 2. Choose the one from the **Official Unraid Plugin Repository** and install it.
@@ -162,6 +162,7 @@ The table updates by itself every two seconds. It never wakes a disk.
 | 🌙 **Incomplete, waiting until the disk is awake** | Something is missing, but the disk sleeps. It is not woken for that | Nothing. It goes on when something else wakes the disk |
 | 🔄 **Loading into memory** | It reads the folders from disk. Normal after a start | Wait. If it never ends, see [Questions](#it-keeps-loading-into-memory) |
 | ⏳ **Not finished, taking more time** | A scan ran out of time without missing anything | Nothing. The next one gets more time |
+| ❌ **Stopped unexpectedly** | The scanner of this disk has ended, for example because memory ran out | Turn **Folder caching** off and click **Apply**, then turn it on again the same way. If it comes back, [report it](#how-do-i-report-a-problem) |
 
 **While the mover runs**, scanning pauses so that the mover has the disks for itself:
 
@@ -254,8 +255,8 @@ When these are in memory too, folders open faster.
 
 ![The switch for folder view files, with its help](docs/images/setting-view-files.png)
 
-A sleeping disk is never woken for these files. If they do not stay in memory, they are read less and less often, so
-that the disk can fall asleep.
+A sleeping disk is not woken for these files. If they do not stay in memory, they are read less and less often, so
+that the disk can fall asleep. There is a limit of 64 MB for each disk, and of some tens of thousands of files.
 
 > [!TIP]
 > **Using a Mac?** Finder does not need its `.DS_Store` files on a server. To stop them, enter this in Terminal *on

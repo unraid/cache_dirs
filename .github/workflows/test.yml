@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   test:
-    # Has find 4.9 like Unraid 6.12, which optimizes expressions differently than later versions
+    # Its find 4.9 optimizes expressions differently than the 4.10 of Unraid 7
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
