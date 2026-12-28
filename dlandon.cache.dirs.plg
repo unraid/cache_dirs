@@ -6,7 +6,7 @@
 <!ENTITY launch		"Settings/FolderCachingSettings">
 <!ENTITY gitURL		"https://raw.githubusercontent.com/unraid/cache_dirs/master">
 <!ENTITY pluginURL	"&gitURL;/dlandon.cache.dirs.plg">
-<!ENTITY MD5		"94033a1bdfec2aeab8316256baf1f23a">
+<!ENTITY MD5		"bcad08bb47a84e7577c45a1ff7e49421">
 ]>
 <PLUGIN	name="&name;"
 		author="&author;"
@@ -19,21 +19,23 @@
 <CHANGES>
 ##&name;
 ###&version;
-- Complete rewrite of the scanner and the settings page
+- Changed: Complete rewrite of the scanner and the settings page
 - Added: Status table for each disk and pool, updated every two seconds
-- Added: One scanner for each disk and pool
+- Added: Each disk and pool has its own folder depth
 - Added: Sizes and dates are kept in memory too, for faster browsing
 - Added: Storage to scan - all hard disks, flash storage as well, or the hard disks of the array and selected pools
 - Added: Unassigned drives - also cache drives mounted by Unassigned Devices (default off)
 - Added: Include appdata (default off)
 - Added: Skip Docker folder, when Docker stores its image as a directory (default on)
+- Added: Skip system folder (default on)
+- Added: Excluded folders - select shares, or folders inside them, in a folder tree
 - Added: Skip hidden folders (default on)
 - Added: Cache folder view files - .DS_Store, desktop.ini, folder.jpg and the like (default on)
 - Added: Get diagnostics
 - Changed: Requires Unraid 7.0.0 or later
-- Changed: Cache pressure is a slider from 1 to 100. A saved 0 becomes 1
+- Changed: Cache pressure is a slider from 1 to 100. A saved 0 becomes 1, more than 100 becomes 100
 - Changed: Flash storage is not scanned by default
-- Changed: The earlier version saved a list of all folders, so after updating, folders you create later are not cached. Select "All folders, including new ones" for that
+- Changed: All folders are cached, also new ones, except for those you exclude or skip with a setting. The old list of included folders is not used any more, so select once what to leave out
 - Fixed: Disks kept awake or woken because Unraid 7 no longer reports their last use
 - Fixed: Sleeping disks are not woken to add folder levels. The first scan after a start can still wake them, and so can a later one when Linux forgot something
 - Fixed: Folder names with spaces, commas, quotes and brackets
