@@ -1,4 +1,3 @@
-**Dynamix Cache Directories**
+**Folder Caching** (Dynamix Cache Directories)
 
-Dynamix Cache Directories keeps folder information in memory to prevent unnecessary disk spin up.
-Dynamix builds a GUI front-end to allow entering of parameters for the cache_dirs script which is running in the background.
+Keeps the names and details of your files in memory, so opening a folder is fast and a sleeping disk can stay asleep.
