@@ -230,9 +230,23 @@ if [[ -e $old_options ]]; then
   [[ $(cat /proc/sys/vm/vfs_cache_pressure) == "$pressure" ]] &amp;&amp; echo 100 >/proc/sys/vm/vfs_cache_pressure
 fi
 
-# Replace the installed version.
-rm -rf $plugins/&name;
-mv "$new/&name;" $plugins/ || exit 1
+# Replace the installed version. It is moved away first, so that it can be put back. The trap removes it.
+if [[ -e $plugins/&name; ]] &amp;&amp; ! mv $plugins/&name; "$new/old"; then
+  echo "The installed version could not be replaced. It is unchanged, but folder caching is stopped."
+  exit 1
+fi
+if ! mv "$new/&name;" $plugins/; then
+  echo "The new version could not be installed."
+  if [[ -e $new/old ]]; then
+    if mv "$new/old" $plugins/&name;; then
+      echo "The earlier one is put back, but folder caching is stopped."
+    else
+      trap - EXIT
+      echo "The earlier one is in $new/old"
+    fi
+  fi
+  exit 1
+fi
 
 # Remove old 'bundle' files.
 for file in /boot/config/plugins/&name;/*.tgz; do
