@@ -579,7 +579,17 @@ $rc stop
 rm -r /mnt/fast/system
 $rc start
 check "says when there is nothing on a pool" within 15 page_says "Nothing to cache, there are no folders"
+cp "$cfg" "$work/good.cfg"
+printf 'skipFolders="broken\n[\n' >>"$cfg"
+check "a settings file damaged later does not look like it is off" page_says "Still running, although the settings say"
+cp "$work/good.cfg" "$cfg"
 $rc stop
+mkdir -p /mnt/fast/images/layers
+printf 'DOCKER_IMAGE_TYPE="folder"\nDOCKER_IMAGE_FILE="/mnt/user/images"\n' >/boot/config/docker.cfg
+$rc start
+check "says when a pool has only the Docker folder" within 15 page_says "Nothing to cache, all folders are left out"
+$rc stop
+rm -r /mnt/fast/images
 mv "/mnt/disk1/Music/onlyfast" /mnt/fast/onlyfast
 # What the page saves, then a folder is added
 settings service=1 log=on maximum=1 skipFolders=Music
@@ -606,7 +616,7 @@ check "skips the folder with the Docker image, and only that" within 15 state di
 $rc stop
 settings service=1 log=on adaptive=0 maximum=1 "other=-i Music -E '/mnt/disk1/Music'"
 $rc start
-check "can skip a top level folder" within 15 state disk1 entries 1
+check "can skip a top level folder" within 15 state disk1 entries 0
 $rc stop
 settings service=1 "other=-E /mnt/user"
 check "refuses to skip all shares" not $rc start

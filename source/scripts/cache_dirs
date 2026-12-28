@@ -385,6 +385,8 @@ leave_out() {
 }
 # below: on every disk, pool and drive. on_disks: not on the drives of Unassigned Devices. on_drives: just there
 on_disks=() on_drives=()
+# Top level folders: their name, or the whole path for one on such a drive. These are not scanned at all
+declare -A skip_top=()
 mapfile -t below < <((( ${#exclude_below[@]} )) && printf '%s\n' "${exclude_below[@]}" | sed 's/[][\\.*^$+?]/\\&/g')
 for path in "${exclude_paths[@]}"; do
   path=${path%"${path##*[^/]}"}
@@ -396,7 +398,11 @@ for path in "${exclude_paths[@]}"; do
   fi
   [[ "$path" =~ ^/mnt/(disks/)?[^/]+/(.*[^/])$ ]] || fail "-E needs a disk, a pool, or a folder below those or /mnt/user, not '$path'"
   # A share can be on any disk, but a drive of Unassigned Devices is on its own
-  if [ -n "${BASH_REMATCH[1]}" ] ; then
+  if [[ "$path" == /mnt/disks/* && "${BASH_REMATCH[2]}" != */* ]] ; then
+    skip_top[$path]=1
+  elif [[ "${BASH_REMATCH[2]}" != */* ]] ; then
+    skip_top[${BASH_REMATCH[2]}]=1
+  elif [ -n "${BASH_REMATCH[1]}" ] ; then
     on_drives+=("$(escaped "${path#/mnt/disks/}" '][\\.*^$+?')")
   else
     on_disks+=("$(escaped "${BASH_REMATCH[2]}" '][\\.*^$+?')")
@@ -461,8 +467,10 @@ find_folders() {
     if [[ "$2" == /mnt/disks/* ]] ; then
       # Folders are chosen among the shares, and such a drive is no part of them
       (( skip_hidden )) && [[ "$name" == .* ]] && continue
+      [ -n "${skip_top[$2/$name]}" ] && continue
     else
       (( ${#include_array[@]} )) && ! matches "$name" "${include_array[@]}" && continue
+      [ -n "${skip_top[$name]}" ] && continue
     fi
     matches "$name" "${exclude_array[@]}" && continue
     folders+=("$name")

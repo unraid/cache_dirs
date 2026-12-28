@@ -183,39 +183,49 @@ function cachedirs_skipped(array $cfg, array $appdata): array {
 	return $skip;
 }
 
-/* The folders on the given mounts to choose from: at the top, or in the folder $dir. Symbolic links are not
- * scanned, so they are neither listed nor followed. Only find can tell a folder without reading about each file.
+/* The folders on the given mounts to choose from: at the top, or in the folder $dir. One that has folders inside
+ * ends with a slash, and with /. when these are all hidden. Symbolic links are not scanned, so they are neither
+ * listed nor followed. Only find can tell a folder without reading about each file. A folder with two links has no
+ * folders inside, so there is no need to look for them among many files. Filesystems that do not count have one link.
  * Nothing is returned when it is not there or cannot be read. */
 function cachedirs_folders(array $mounts, array $hidden, string $dir = ''): ?array {
 	if (strpos($dir, "\0") !== false) return null;
 	$paths = array_map(fn($mount) => $dir === '' ? $mount : "$mount/$dir", $mounts);
 	$paths = array_values(array_filter($paths, fn($path) => realpath($path) === $path && is_dir($path)));
 	if (!$paths) return null;
-	$find = proc_open(array_merge(['find'], $paths, ['-mindepth', '1', '-maxdepth', '1', '-type', 'd', '-print0']), [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+	$find = proc_open(array_merge(['find'], $paths, ['-mindepth', '1', '-maxdepth', '2', '-type', 'd', '-print0', '-links', '2', '-prune']), [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
 	if (!$find) return null;
-	$folders = [];
-	foreach (explode("\0", stream_get_contents($pipes[1])) as $path) {
-		$name = substr($path, (int)strrpos($path, '/') + 1);
+	$folders = $inside = [];
+	$hidden = array_flip($hidden);
+	$top = array_flip($paths);
+	foreach (explode("\0", stream_get_contents($pipes[1]), -1) as $path) {
+		/* A folder, or one inside of it. */
+		$path = implode('/', array_slice(explode('/', $path), isset($top[substr($path, 0, (int)strrpos($path, '/'))]) ? -1 : -2));
 		/* The settings file cannot hold a line break, and the browser cannot send back what is not UTF-8. */
-		if (preg_match('/^[^[:cntrl:]]+$/Du', $name)) $folders[] = $dir === '' ? $name : "$dir/$name";
+		if (!preg_match('/^[^[:cntrl:]]+$/Du', $path) || isset($hidden[$dir === '' ? $path : "$dir/$path"])) continue;
+		[$name, $child] = explode('/', $path) + [1 => ''];
+		if ($child === '') $folders[$name] = $dir === '' ? $name : "$dir/$name";
+		elseif ($child[0] !== '.') $inside[$name] = '/';
+		else $inside[$name] ??= '/.';
 	}
 	fclose($pipes[1]);
 	/* When only some could not be read, show the others. */
 	if (proc_close($find) !== 0 && !$folders) return null;
-	$folders = array_diff(array_unique($folders), $hidden);
 	natcasesort($folders);
-	return array_values($folders);
+	return array_map(fn($name) => $folders[$name].($inside[$name] ?? ''), array_keys($folders));
 }
 
-/* The same for the saved settings. */
-function cachedirs_choices(array $cfg, array $disks, string $dir = ''): ?array {
-	$appdata = cachedirs_appdata();
-	$docker  = cachedirs_docker_folder();
-	$mounts  = array_keys(cachedirs_mounts($disks, true, ...cachedirs_storage($cfg)));
+/* The mounts with folders to choose from, for the saved settings. */
+function cachedirs_choice_mounts(array $cfg, array $disks): array {
+	$docker = cachedirs_docker_folder();
+	$mounts = array_keys(cachedirs_mounts($disks, true, ...cachedirs_storage($cfg)));
 	if (($cfg['unassigned'] ?? '') === '-x') $mounts = array_merge($mounts, array_keys(cachedirs_unassigned(file_get_contents('/proc/mounts'))));
 	/* It can have a pool to itself. */
-	if (($cfg['skipDocker'] ?? '1') === '1') $mounts = array_diff($mounts, [$docker]);
-	return cachedirs_folders($mounts, cachedirs_switched($appdata, $docker), $dir);
+	return ($cfg['skipDocker'] ?? '1') === '1' ? array_diff($mounts, [$docker]) : $mounts;
+}
+
+function cachedirs_choices(array $cfg, array $disks, string $dir = ''): ?array {
+	return cachedirs_folders(cachedirs_choice_mounts($cfg, $disks), cachedirs_switched(cachedirs_appdata(), cachedirs_docker_folder()), $dir);
 }
 
 /* Also safe inside a script on the page. */

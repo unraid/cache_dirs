@@ -34,10 +34,11 @@ $cfg = cachedirs_config();
 
 $appdata  = cachedirs_appdata();
 $docker   = cachedirs_docker_folder();
-/* Not the folders that have a switch: system, appdata and the Docker folder. */
-$folders  = cachedirs_choices($cfg, $disks ?? []) ?? [];
+/* Without the folders that have a switch: system, appdata and the Docker folder. */
 $excluded = cachedirs_excluded($cfg, $appdata, $docker);
-$has_folders = $folders || $excluded;
+/* Saved, but now inside a folder that has a switch. They count again when Docker uses another place. */
+$covered  = array_diff(cachedirs_selected($cfg, 'skipFolders'), $excluded);
+$has_folders = $excluded || cachedirs_choice_mounts($cfg, $disks ?? []);
 
 /* Keep saved pools that are not there now, the array may be stopped. */
 $mounted  = cachedirs_pools($disks ?? []);
@@ -125,15 +126,20 @@ form[name=cache_settings] dd{min-width:0}
 dd>.cd-switch,dd>.cd-row{top:.5rem;margin-bottom:.5rem!important}
 dd>.cd-row{position:relative}
 @media (max-width:768px){table.cd-status td.cd-last{display:none}table.cd-status thead td{white-space:normal;line-height:1.4}dd>.cd-switch,dd>.cd-row{top:0}}
-ul.cd-tree{max-height:42rem;max-width:80rem;overflow:auto;margin:1rem 0;padding:0}
+ul.cd-tree{max-height:42rem;max-width:80rem;overflow:auto;margin:1rem 0;padding:.8rem;border:1px solid var(--border-color,#808080);border-radius:4px}
+.cd-picking{display:none}
+#folderList{flex:1 1 20rem;display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;overflow-wrap:anywhere}
+.cd-name{padding:.1rem .8rem;border:1px solid var(--border-color,#808080);border-radius:4px;white-space:pre-wrap}
 .cd-tree,.cd-tree ul{list-style:none}
 .cd-tree ul{margin:0;padding:0 0 0 2.6rem}
 .cd-tree li{margin:0;padding:0}
-.cd-folder{display:flex;align-items:center;gap:.4rem;min-height:2.6rem}
+/* The browser only draws the rows in view. */
+.cd-folder{display:flex;align-items:center;gap:.4rem;min-height:2.6rem;content-visibility:auto;contain-intrinsic-height:auto 2.6rem}
 .cd-folder label{display:flex;align-items:center;gap:.8rem;cursor:pointer;overflow-wrap:anywhere}
 .cd-folder input{flex:none;margin:0;accent-color:var(--brand-orange,#ff8c2f)}
 .cd-folder .cd-hint{margin-left:.8rem}
 .cd-folder button.cd-open{flex:none;width:2.4rem;min-width:0;height:2.4rem;margin:0;padding:0;border:0;background:none;color:inherit;font-size:1.6rem;cursor:pointer}
+.cd-folder button.cd-open:focus-visible{outline-offset:-2px}
 .cd-folder button.cd-none{visibility:hidden}
 #advanced{margin:2rem 0}
 #advanced summary{list-style-position:inside;cursor:pointer;padding:8px 10px;font-size:1.4rem;letter-spacing:1.8px;border-bottom:1px solid var(--table-border-color,rgba(128,128,128,.4));background:var(--title-header-background-color,rgba(128,128,128,.12))}
@@ -160,88 +166,138 @@ function prepareCache(form, submitter) {
 function showPoolList() {
 	$('#poolList').toggle($('#poolMode input:checked').val() == 'pools');
 }
-/* The tree of folders. A folder is known by its path below the disks and shares, such as Movies/Old. */
+/* The tree of folders. A folder is known by its path below the disks and shares, such as Movies/Old.
+ * There can be thousands of folders in one, so everything here must be quick for each of them. */
 const excluded = new Set(<?=cachedirs_json($excluded)?>);
-const isBelow = (path, parent) => path.startsWith(parent + '/');
-const isInExcluded = path => [...excluded].some(parent => isBelow(path, parent));
+const covered = <?=cachedirs_json(array_values($covered))?>;
+/* The folders that a folder is in: for A/B/C these are A and A/B. */
+function parentsOf(path) {
+	const parents = [];
+	for (let at = path.indexOf('/', 1); at > 0; at = path.indexOf('/', at + 1)) parents.push(path.slice(0, at));
+	return parents;
+}
+const isInExcluded = path => parentsOf(path).some(parent => excluded.has(parent));
 /* No need to leave out a hidden folder when all of them are skipped. It stays saved. */
+let hiddenSwitch;
 function isHidden(path) {
-	return $('input[type=checkbox][name=skipHidden]').is(':checked') && ('/' + path).includes('/.');
+	hiddenSwitch ??= document.querySelector('input[type=checkbox][name=skipHidden]');
+	return hiddenSwitch.checked && ('/' + path).includes('/.');
 }
 /* Commas separate the folders, the settings file cannot hold < and &, and spaces at the ends get lost. See cachedirs_encode. */
 function excludedToSave() {
-	return [...excluded].filter(path => !isInExcluded(path))
+	return [...excluded, ...covered].filter(path => !isInExcluded(path))
 		.map(path => path.replace(/[%,<&]|^ +| +$/g, chars => [...chars].map( char => '%' + char.charCodeAt(0).toString(16).toUpperCase()).join(''))).join(',');
 }
-function folderRow(path, name, missing) {
-	const row = $('<li>').data('path', path);
-	const line = $('<div class="cd-folder">').appendTo(row);
-	const button = $('<button type="button" class="cd-open" aria-expanded="false"><i class="fa fa-fw fa-caret-right"></i></button>').appendTo(line);
-	button.attr('aria-label', name).toggleClass('cd-none', missing).prop('disabled', missing).on('click', () => openFolder(row, button));
-	const label = $('<label>').appendTo(line);
-	$('<input type="checkbox">').on('change', function(event) {
-		/* Unraid does not know this box, see folderChanged. */
-		event.stopPropagation();
-		if (this.checked) excluded.add(path); else excluded.delete(path);
-		folderChanged();
-	}).appendTo(label);
-	$('<span>').text(name).appendTo(label);
-	$('<small class="cd-hint">').text(missing ? <?=json_encode(_('not found on a scanned disk'))?> : '').appendTo(line);
-	return row.data('missing', missing);
+/* A copy of this is faster than making each row from text. */
+const emptyRow = $('<li><div class="cd-folder"><button type="button" class="cd-open" aria-expanded="false"><i class="fa fa-fw fa-caret-right"></i></button>'
+	+ '<label><input type="checkbox"><span></span></label><small class="cd-hint"></small></div></li>')[0];
+function folderRow(path, name, inside, missing) {
+	const row = emptyRow.cloneNode(true), button = row.querySelector('button');
+	row.dataset.path = path;
+	row.dataset.inside = inside;
+	row.querySelector('span').textContent = name;
+	button.setAttribute('aria-label', name);
+	if (missing) {
+		row.dataset.missing = '1';
+		row.querySelector('.cd-hint').textContent = <?=json_encode(_('not found on a scanned disk'))?>;
+	}
+	return row;
 }
-/* Fill a list with the folders in one folder, or with those at the top. */
+/* Fill a list with the folders in one folder, or with those at the top. What is behind the path tells whether there
+ * are folders inside, see cachedirs_folders. */
 function listFolders(list, parent, paths) {
-	const start = parent == '' ? 0 : parent.length + 1;
-	const rows = paths.map(path => folderRow(path, path.slice(start), false));
+	const start = parent == '' ? 0 : parent.length + 1, found = new Set(), rows = document.createDocumentFragment();
+	for (const listed of paths) {
+		const inside = listed.match(/(\/\.?)?$/)[0], path = listed.slice(0, listed.length - inside.length);
+		found.add(path);
+		rows.append(folderRow(path, path.slice(start), inside, false));
+	}
 	/* Saved, but its disk may be missing, or it has another name now. */
 	for (const path of excluded) {
-		if (parent != '' && !isBelow(path, parent)) continue;
-		if (!paths.some(found => found == path || isBelow(path, found))) rows.push(folderRow(path, path.slice(start), true));
+		if (parent != '' && !path.startsWith(parent + '/')) continue;
+		if (!found.has(path) && !parentsOf(path).some(above => found.has(above))) rows.append(folderRow(path, path.slice(start), '', true));
 	}
-	list.empty().append(rows);
-	list.append($('<li class="cd-hint cd-empty">').text(<?=json_encode(_('No folders in here'))?>));
+	rows.append($('<li class="cd-hint cd-empty">').text(<?=json_encode(_('No folders in here'))?>)[0]);
+	list[0].replaceChildren(rows);
 	showFolders();
 }
-function openFolder(row, button) {
-	const open = button.attr('aria-expanded') != 'true';
+/* A folder is only read when somebody opens it. */
+function loadFolders(list, parent) {
+	list.html('<li><i class="fa fa-fw fa-circle-o-notch fa-spin"></i></li>');
+	return $.getJSON('/plugins/<?=CACHE_DIRS_PLUGIN?>/include/folders.php', {dir: parent}, paths => listFolders(list, parent, paths));
+}
+function openFolder(button) {
+	const row = button.closest('li'), open = button.attr('aria-expanded') != 'true';
 	button.attr('aria-expanded', open).children('i').toggleClass('fa-caret-right', !open).toggleClass('fa-caret-down', open);
 	let list = row.children('ul');
 	if (!open) return list.hide();
 	if (list.length) return list.show();
-	list = $('<ul>').append('<li><i class="fa fa-fw fa-circle-o-notch fa-spin"></i></li>').appendTo(row);
-	$.getJSON('/plugins/<?=CACHE_DIRS_PLUGIN?>/include/folders.php', {dir: row.data('path')}, paths => listFolders(list, row.data('path'), paths))
-		.fail(() => {
-			/* The next click tries again. */
-			list.remove();
-			button.attr('aria-expanded', false).children('i').addClass('fa-caret-right').removeClass('fa-caret-down');
-			row.find('> .cd-folder > .cd-hint').text(<?=json_encode(_('This folder cannot be read now'))?>);
-		});
+	list = $('<ul>').appendTo(row);
+	loadFolders(list, row[0].dataset.path).fail(() => {
+		/* The next click tries again. */
+		list.remove();
+		button.attr('aria-expanded', false).children('i').addClass('fa-caret-right').removeClass('fa-caret-down');
+		row.find('> .cd-folder > .cd-hint').text(<?=json_encode(_('This folder cannot be read now'))?>);
+	});
 }
 /* Everything in a folder that is left out is left out too. */
 function showFolders() {
-	$('#folderTree .cd-empty').each(function() {
-		$(this).toggle($(this).siblings().get().every(row => isHidden($(row).data('path'))));
-	});
-	const counted = [...excluded].filter(path => !isHidden(path));
-	$('#folderTree li').each(function() {
-		const row = $(this), path = row.data('path');
-		if (path === undefined) return;
-		const inside = isInExcluded(path), ticked = inside || excluded.has(path);
-		row.toggle(!isHidden(path));
-		row.find('> .cd-folder input').prop({checked: ticked, disabled: inside});
-		if (row.data('missing')) return;
-		const count = ticked ? 0 : counted.filter(other => isBelow(other, path)).length;
-		row.find('> .cd-folder > .cd-hint').text(count ? <?=json_encode(_('%s left out inside'))?>.replace('%s', count) : '');
+	/* How many are left out in each folder. */
+	const inside = new Map();
+	for (const path of excluded) if (!isHidden(path)) for (const parent of parentsOf(path)) inside.set(parent, (inside.get(parent) ?? 0) + 1);
+	for (const row of document.querySelectorAll('#folderTree li[data-path]')) {
+		const path = row.dataset.path, box = row.querySelector('input'), hint = row.querySelector('.cd-hint');
+		row.style.display = isHidden(path) ? 'none' : '';
+		box.disabled = isInExcluded(path);
+		box.checked = box.disabled || excluded.has(path);
+		/* Only when there is something to open: a folder, or one that is left out but not there now. */
+		const opens = (row.dataset.inside && !isHidden(path + row.dataset.inside)) || inside.has(path) || row.children.length > 1;
+		row.querySelector('button').classList.toggle('cd-none', !opens || !!row.dataset.missing);
+		if (row.dataset.missing) continue;
+		const count = box.checked ? 0 : inside.get(path);
+		const text = count ? <?=json_encode(_('%s left out inside'))?>.replace('%s', count) : '';
+		if (hint.textContent != text) hint.textContent = text;
+	}
+	for (const empty of document.querySelectorAll('#folderTree .cd-empty')) {
+		empty.style.display = [...empty.parentNode.children].every(row => row == empty || isHidden(row.dataset.path)) ? '' : 'none';
+	}
+	listExcluded();
+}
+/* While the tree is closed, this tells what is left out. */
+function listExcluded() {
+	const most = 10, list = $('#folderList').empty(), paths = [...excluded].filter(path => !isHidden(path) && !isInExcluded(path)).sort((a, b) => a.localeCompare(b, undefined, {numeric: true}));
+	for (const path of paths.slice(0, most)) $('<span class="cd-name">').text(path).appendTo(list);
+	if (!paths.length) list.text(<?=json_encode(_('None'))?>);
+	if (paths.length > most) list.append($('<span>').text(<?=json_encode(_('and %s more'))?>.replace('%s', paths.length - most)));
+}
+let treeState = '';
+function loadTree() {
+	const tree = $('#folderTree');
+	if (treeState != '') return;
+	treeState = 'loading';
+	loadFolders(tree, '').done(() => {
+		treeState = 'loaded';
+		$('#folderAll').prop('disabled', false);
+	}).fail(() => {
+		/* The next click tries again. What is saved can still be unticked, such as while the array is stopped. */
+		treeState = '';
+		listFolders(tree, '', []);
+		tree.children('.cd-empty').remove();
+		tree.prepend($('<li class="cd-hint">').text(<?=json_encode(_('The folders cannot be read now'))?>));
 	});
 }
-function folderChanged() {
-	showFolders();
-	enableApply();
+function showTree(button) {
+	const open = button.getAttribute('aria-expanded') != 'true';
+	button.setAttribute('aria-expanded', open);
+	button.value = open ? <?=json_encode(_('Hide'))?> : <?=json_encode(_('Select'))?>;
+	$('.cd-picking').toggle(open);
+	$('#folderList').toggle(!open);
+	if (open) loadTree();
 }
 function tickFolders(on) {
-	if (on) $('#folderTree > li:visible:not(.cd-empty)').each(function() { excluded.add($(this).data('path')); });
+	if (on) $('#folderTree > li[data-path]').each(function() { if (!isHidden(this.dataset.path)) excluded.add(this.dataset.path); });
 	else for (const path of [...excluded]) if (!isHidden(path)) excluded.delete(path);
-	folderChanged();
+	enableApply();
 }
 /* These switches mean nothing while their folder is skipped together with system. */
 const inSystem = <?=json_encode(array_keys(array_filter(['appdata' => $appdata[0], 'skipDocker' => $docker], 'cachedirs_in_system')))?>;
@@ -253,7 +309,8 @@ function showPressure(slider) {
 	$(slider).next().val(slider.value);
 	enableApply();
 }
-/* Unraid does this when a field changes, but it does not know sliders and what was added later. So tell it with another field. */
+/* Unraid does this when a field changes, but it does not know sliders and what was added later. So tell it with another field.
+ * This also shows the ticks in the tree again, like every change in the form. */
 function enableApply() {
 	$(document.forms['cache_settings'].elements['other']).trigger('change');
 }
@@ -272,7 +329,13 @@ function refreshStatus() {
 $(function() {
 	showPoolList();
 	showInSystem();
-	if ($('#folderTree').length) listFolders($('#folderTree'), '', <?=cachedirs_json($folders)?>);
+	showFolders();
+	$('#folderTree').on('click', 'button', function() { openFolder($(this)); }).on('change', 'input', function(event) {
+		event.stopPropagation();
+		const path = this.closest('li').dataset.path;
+		if (this.checked) excluded.add(path); else excluded.delete(path);
+		enableApply();
+	});
 	$(document.forms['cache_settings']).on('change', function() { showInSystem(); showFolders(); });
 	/* The browser cannot point at a wrong number while it is hidden, and Apply would seem dead. */
 	document.forms['cache_settings'].addEventListener('invalid', function() {
@@ -338,25 +401,12 @@ _(Unassigned drives)_:
 :cachedirs_unassigned_plug:
 > Also caches the drives found in `/mnt/disks`, hard disks as well as flash storage. A drive is picked up within seconds after it is mounted. Folder caching lets go of it right before it is unmounted.
 >
-> **Excluded folders** and the switches below count for such a drive as well. ISO and other image files are left out, just like network shares.
+> The switches for folders below, and **Excluded folders**, count for such a drive as well. ISO and other image files are left out, just like network shares.
 >
 > While a drive is cached, Linux does not record when its files and folders were last read (`noatime`), as for the disks of the array. Otherwise scanning would write to the drive and wake it. This lasts until the drive is unmounted.
 :end
 
 <?endif;?>
-_(Excluded folders)_:
-: <?=$has_folders ? '<span class="cd-row"><input type="button" value="'._('All').'" onclick="tickFolders(true)"><input type="button" value="'._('None').'" onclick="tickFolders(false)"></span>' : ''?>
-  <?=$has_folders ? '<ul id="folderTree" class="cd-tree" aria-label="'._('Excluded folders').'"></ul>' : ''?>
-  <?=cachedirs_hint($has_folders ? _('Tick what to leave out. Open a folder to choose inside it. All other folders are cached, also those you create later.') : _('There are no folders on the storage to scan, or the array is not started.'))?>
-
-:cachedirs_excluded_folders_plug:
-> Every folder is cached, except for those you tick here. When you create a folder or a share later, it is cached as well, unless it is inside a ticked one. Fewer folders need less memory and are more likely to stay cached, so leave out what you never look through.
->
-> Click the arrow to see the folders inside, and tick only some of them. This reads the folder. If it is not in memory, that can wake up a disk.
->
-> A folder counts by its name and place, on every disk, pool and unassigned drive. When you rename or move it, it is cached again. For `system`, appdata and the Docker folder there are switches below, so they are not in this list. Nor are hidden folders while you skip those. A ticked folder marked *not found on a scanned disk* is on flash storage only, its disk is missing, or it has another name now. It stays ticked until you change that.
-:end
-
 _(Skip system folder)_:
 : <?=cachedirs_switch($cfg, 'skipSystem', _('Skip system folder'), '1', '')?>
   <?=cachedirs_hint(_('Unraid keeps the image files of Docker and virtual machines in the folder system. There is seldom a reason to look through it.'))?>
@@ -401,6 +451,19 @@ _(Skip hidden folders)_:
 > Leaves out what is inside hidden folders. Hidden folders often hold very many small files that you never look at, so there is less to keep in memory. Hidden files in other folders are still cached.
 >
 > A program that reads everything, such as a backup, can then wake a disk when it gets to a hidden folder.
+:end
+
+_(Excluded folders)_:
+: <?=$has_folders ? '<span class="cd-row" role="group" aria-label="'._('Excluded folders').'"><input type="button" id="folderSelect" value="'._('Select').'" aria-describedby="folderList" aria-expanded="false" aria-controls="folderTree" onclick="showTree(this)"><span id="folderList"></span><input type="button" id="folderAll" class="cd-picking" disabled value="'._('All').'" onclick="tickFolders(true)"><input type="button" class="cd-picking" value="'._('None').'" onclick="tickFolders(false)"></span>' : ''?>
+  <?=$has_folders ? '<ul id="folderTree" class="cd-tree cd-picking" aria-label="'._('Excluded folders').'"></ul><span class="cd-picking">'.cachedirs_hint(_('Tick what to leave out. Open a folder to choose inside it.')).'</span>' : ''?>
+  <?=cachedirs_hint($has_folders ? _('All other folders are cached, also those you create later.') : _('There are no folders on the storage to scan, or the array is not started.'))?>
+
+:cachedirs_excluded_folders_plug:
+> Every folder is cached, except for those you tick here. When you create a folder or a share later, it is cached as well, unless it is inside a ticked one. Fewer folders need less memory and are more likely to stay cached, so leave out what you never look through.
+>
+> **Select** shows your folders. Click the arrow of one to see the folders inside, and tick only some of them. Both read folders. When these are not in memory, that can wake up a disk.
+>
+> A folder counts by its name and place, on every disk, pool and unassigned drive. When you rename or move it, it is cached again. For `system`, appdata and the Docker folder there are switches above, so they are not in this list. Nor are hidden folders while you skip those. A ticked folder marked *not found on a scanned disk* is on flash storage only, its disk is missing, or it has another name now. It stays ticked until you change that.
 :end
 
 _(Cache folder view files)_:

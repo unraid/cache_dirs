@@ -220,26 +220,6 @@ A drive has its own row in the table:
 
 ![The status with a USB drive](docs/images/status-unassigned.png)
 
-### Excluded folders
-
-All folders are cached, also those you create later. Tick the ones to leave out. Fewer folders need less memory, and are
-more likely to stay there.
-
-![A tree of folders. Two shares are ticked to leave them out, and one folder inside Documents](docs/images/setting-folders.png)
-
-Click the arrow in front of a folder to see what is inside, and tick just a part of it. Behind a closed folder you see how
-many you left out inside. Opening a folder reads it, so that can wake up a disk if it is not in memory.
-
-A folder counts by its name and place, on every disk, pool and unassigned drive. If you rename or move it, it is cached
-again. The tree then still shows the old one, as *not found on a scanned disk*, until you remove its tick.
-
-`system`, appdata, the Docker folder and hidden folders are left out by default. They have switches, described below. The
-first three are not in the tree, and hidden folders only when you do not skip those.
-
-> [!NOTE]
-> Versions before 3 had a list of folders to *include*. It is not used any more, because it left out every new folder.
-> If you had left some out there, tick them here once.
-
 ### Skip system folder
 
 ![The switch to skip the system folder](docs/images/setting-system.png)
@@ -276,6 +256,31 @@ switch is gray:
 
 The names of hidden folders start with a dot, such as `.git`. They often hold very many small files that you never
 look at.
+
+### Excluded folders
+
+All folders are cached, also those you create later. The ones you left out are listed here. Fewer folders need less memory,
+and are more likely to stay there.
+
+![A Select button, and behind it the four folders that are left out](docs/images/setting-folders-list.png)
+
+**Select** opens a tree of your folders. Tick the ones to leave out.
+
+![A tree of folders. Two shares are ticked to leave them out, and one folder inside Documents](docs/images/setting-folders.png)
+
+Click the arrow in front of a folder to see the folders inside, and tick just some of them. Without an arrow there are
+none. Behind a closed folder you see how many you left out inside. **Select** and the arrows read your folders, so they
+can wake up a disk if these are not in memory.
+
+A folder counts by its name and place, on every disk, pool and unassigned drive. If you rename or move it, it is cached
+again. The tree then still shows the old one, as *not found on a scanned disk*, until you remove its tick.
+
+`system`, appdata, the Docker folder and hidden folders are left out by default. They have switches, described above. The
+first three are not in the tree, and hidden folders only when you do not skip those.
+
+> [!NOTE]
+> Versions before 3 had a list of folders to *include*. It is not used any more, because it left out every new folder.
+> If you had left some out there, tick them here once.
 
 ### Cache folder view files
 

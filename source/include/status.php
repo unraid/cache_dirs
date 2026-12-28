@@ -77,7 +77,11 @@ function cachedirs_status(): string {
 	$cfg = cachedirs_config();
 	$status = @parse_ini_file('/var/run/cache_dirs.status', false, INI_SCANNER_RAW) ?: [];
 	if (isset($status['error'])) return cachedirs_message('fa-times-circle', 'red-text', _('Not started').': '.htmlspecialchars($status['error']));
-	if (($cfg['service'] ?? '') != 1) return cachedirs_message('fa-power-off', '', _('Folder caching is off'));
+	if (($cfg['service'] ?? '') != 1) {
+		/* For a damaged file these are the defaults, so it only seems to be off. */
+		if (cachedirs_scans()) return cachedirs_message('fa-warning', 'orange-text', _('Still running, although the settings say that it is off. If this stays, the settings file may be damaged. Check the settings below, then click Apply.'));
+		return cachedirs_message('fa-power-off', '', _('Folder caching is off'));
+	}
 	if (isset($status['message'])) return cachedirs_message('fa-info-circle', '', htmlspecialchars($status['message']));
 	$scans = cachedirs_scans();
 	if (!$scans) {
