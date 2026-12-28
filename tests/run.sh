@@ -584,6 +584,19 @@ printf 'skipFolders="broken\n[\n' >>"$cfg"
 check "a settings file damaged later does not look like it is off" page_says "Still running, although the settings say"
 cp "$work/good.cfg" "$cfg"
 $rc stop
+# The same before there is anything to show. An empty pool is ready at once, so without flash storage.
+settings service=1 log=on maximum=1
+find_with "until test -e '$work/go_on'; do sleep 0.2; done; exec /usr/bin/find \"\$@\""
+PATH="$work:$PATH" $rc start
+check "says that the first scan is running" page_says "First scan is running"
+printf 'skipFolders="broken\n[\n' >>"$cfg"
+check "nor does one damaged during the first scan" page_says "Still running, although the settings say"
+check "when there is no state to read" not compgen -G "/var/run/cache_dirs/*.ini"
+touch "$work/go_on"
+$rc stop
+check "after a stop it is off" page_says "Folder caching is off"
+rm "$work/find" "$work/go_on"
+cp "$work/good.cfg" "$cfg"
 mkdir -p /mnt/fast/images/layers
 printf 'DOCKER_IMAGE_TYPE="folder"\nDOCKER_IMAGE_FILE="/mnt/user/images"\n' >/boot/config/docker.cfg
 $rc start

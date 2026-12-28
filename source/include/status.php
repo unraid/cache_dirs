@@ -73,20 +73,24 @@ function cachedirs_row(array $scan, bool $view_files): string {
 		.'<td class="cd-number cd-last">'.number_format($scan['milliseconds'] / 1000, 2).' s</td></tr>';
 }
 
+function cachedirs_running(): bool {
+	/* From the start of the line, or it may find the shell that runs pgrep. */
+	return (bool)exec('pgrep -f "^[^ ]*bash [^ ]*/scripts/cache_dirs -z"');
+}
+
 function cachedirs_status(): string {
 	$cfg = cachedirs_config();
 	$status = @parse_ini_file('/var/run/cache_dirs.status', false, INI_SCANNER_RAW) ?: [];
 	if (isset($status['error'])) return cachedirs_message('fa-times-circle', 'red-text', _('Not started').': '.htmlspecialchars($status['error']));
 	if (($cfg['service'] ?? '') != 1) {
-		/* For a damaged file these are the defaults, so it only seems to be off. */
-		if (cachedirs_scans()) return cachedirs_message('fa-warning', 'orange-text', _('Still running, although the settings say that it is off. If this stays, the settings file may be damaged. Check the settings below, then click Apply.'));
+		/* For a damaged file these are the defaults, so it only seems to be off. The first scan may not have written anything yet. */
+		if (cachedirs_scans() || cachedirs_running()) return cachedirs_message('fa-warning', 'orange-text', _('Still running, although the settings say that it is off. If this stays, the settings file may be damaged. Check the settings below, then click Apply.'));
 		return cachedirs_message('fa-power-off', '', _('Folder caching is off'));
 	}
 	if (isset($status['message'])) return cachedirs_message('fa-info-circle', '', htmlspecialchars($status['message']));
 	$scans = cachedirs_scans();
 	if (!$scans) {
-		/* From the start of the line, or it may find the shell that runs pgrep. */
-		if (exec('pgrep -f "^[^ ]*bash [^ ]*/scripts/cache_dirs -z"')) return cachedirs_message('fa-refresh', 'orange-text', _('First scan is running'));
+		if (cachedirs_running()) return cachedirs_message('fa-refresh', 'orange-text', _('First scan is running'));
 		$var = @parse_ini_file('/var/local/emhttp/var.ini', false, INI_SCANNER_RAW) ?: [];
 		/* In maintenance mode, and while the array starts or stops, it is right that nothing runs. */
 		return ($var['fsState'] ?? '') === 'Started' && ($var['startMode'] ?? '') === 'Normal'
