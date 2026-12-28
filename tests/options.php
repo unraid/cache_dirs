@@ -66,8 +66,8 @@ check('chosen pools', true, has(args(['flash'=>'pools', 'pools'=>'cache,my%2Cpoo
 check('no pool chosen', true, has(args(['flash'=>'pools', 'pools'=>'']), '-o', ''));
 check('a list that is not in use', false, in_array('-o', args(['flash'=>'', 'pools'=>'cache']), true));
 
-check('a star stands for all folders', args(['depth'=>'07', 'minDepth'=>'2']), args(['include'=>'*', 'depth'=>'07', 'minDepth'=>'2']));
-
+/* Versions before 3 saved the folders to include. */
+check('an old list of folders is not used', args([]), args(['include'=>'Music,Movies']));
 
 $args = args([]);
 check('all folders by default', false, in_array('-i', $args, true));
@@ -85,20 +85,64 @@ check('appdata in another folder', ['/mnt/user/docker/appdata', 'docker', false]
 foreach (['', '/mnt/user/', '/mnt/disks/usb/appdata', '/appdata'] as $path) check("appdata when Docker has '$path'", ['', 'appdata', true], $docker($path));
 check('appdata without Docker settings', ['', 'appdata', true], cachedirs_appdata('/nowhere/docker.cfg'));
 $args = args([], $docker('/mnt/user/con[1]'));
-check('leaves out appdata under another name', true, has($args, '-e', 'appdata') && has($args, '-e', 'con\[1\]'));
+check('leaves out appdata under another name, and just that', [true, false], [has($args, '-e', 'con\[1\]'), has($args, '-e', 'appdata')]);
+check('switches leave out nothing when they are off', false, in_array('-e', args(['skipSystem'=>'', 'appdata'=>'1', 'skipHidden'=>''], $docker('/mnt/user/appdata')), true));
+check('a folder may be called *', ['*'], cachedirs_selected(['skipFolders'=>'*'], 'skipFolders'));
 $args = args(['appdata'=>'1'], $docker('/mnt/user/appdata/'));
 check('includes appdata', true, !has($args, '-e', 'appdata') && has($args, '-e', 'system') && !has($args, '-i'));
-check('adds appdata to the selected folders', true, has(args(['appdata'=>'1', 'include'=>'Music'], $docker('/mnt/user/appdata/')), '-i', 'Music', '-i', 'appdata'));
-check('not unless asked to', false, has(args(['include'=>'Music'], $docker('/mnt/user/appdata/')), '-i', 'appdata'));
+
+$args = args(['skipSystem'=>'']);
+check('includes system', [false, true], [has($args, '-e', 'system'), has($args, '-e', 'appdata')]);
+check('skips system when that is not saved', true, has(args([]), '-e', 'system'));
+check('skips system when it is appdata', true, has(args(['skipSystem'=>''], $docker('/mnt/user/system')), '-e', 'system'));
+foreach (['/mnt/user/system/docker', '/mnt/cache/system', '/mnt/disks/ssd/system/x'] as $path) check("$path is in system", true, cachedirs_in_system($path));
+foreach (['', '/mnt/user/systems/x', '/mnt/user/docker/system', '/mnt/disks/system/docker', '/mnt/system/docker'] as $path) check("'$path' is not", false, cachedirs_in_system($path));
+$inside = $docker('/mnt/user/system/appdata');
+$args = args(['appdata'=>'1'], $inside);
+check('appdata in system is skipped with it', [true, true], [has($args, '-e', 'system'), has($args, '-E', '/mnt/user/system/appdata')]);
+check('not when system is not skipped', [false, false], [has(args(['appdata'=>'1', 'skipSystem'=>''], $inside), '-e', 'system'), has(args(['appdata'=>'1', 'skipSystem'=>''], $inside), '-E')]);
+check('skips system by default', '1', cachedirs_defaults()['skipSystem']);
+
 $args = args([], $docker('/mnt/user/docker/appdata'));
 check('does not leave out a folder around appdata', [false, true], [has($args, '-e', 'docker'), has($args, '-E', '/mnt/user/docker/appdata')]);
 check('unless appdata is included', false, has(args(['appdata'=>'1'], $docker('/mnt/user/docker/appdata')), '-E'));
-$args = args(['include'=>'Music,con'], $docker('/mnt/user/con'));
-check('caches appdata that was ticked', [true, false], [has($args, '-i', 'con'), has($args, '-n', 'con')]);
-check('leaves out the same on unassigned drives', true, has($args, '-n', 'appdata') && has($args, '-n', 'system'));
-check('but not a folder added by hand', false, has(args(['include'=>'Music', 'other'=>'-i system']), '-e'));
-check('offers appdata when it was ticked', ['appdata', 'system', '.Recycle.Bin'], cachedirs_left_out(['include'=>'Music,con'], $docker('/mnt/user/con')));
-check('on the page', 1, substr_count(file_get_contents(__DIR__.'/../source/FolderCachingSettings.page'), "cachedirs_folders(\$scanned, cachedirs_left_out(['appdata'=>''] + \$cfg, \$appdata))"));
+$args = args(['skipFolders'=>'con', 'appdata'=>'1'], $docker('/mnt/user/con'));
+check('only the switch counts for appdata', false, has($args, '-e', 'con'));
+foreach (['/mnt/user/docker'=>'docker', '/mnt/fast/My images'=>'My images', '/mnt/user/Media/docker'=>'Media/docker', '/mnt/docker'=>'', '/mnt/disks/docker'=>'', '/mnt/disks/usb/docker'=>'', ''=>''] as $path=>$name) check("below the share $path", $name, cachedirs_below($path));
+$image = fn($cfg, $path = '/mnt/user/docker') => args($cfg, $docker('/mnt/user/appdata'), $path);
+check('leaves out a Docker share by its path, not on other drives', [false, true], [has($image([]), '-e', 'docker'), has($image([]), '-E', '/mnt/user/docker')]);
+check('unless it is not skipped', false, has($image(['skipDocker'=>'']), '-E'));
+check('have a switch', ['system', 'con', 'docker'], cachedirs_switched($docker('/mnt/user/con'), '/mnt/user/docker'));
+check('have one deeper in a share', ['system', 'stuff/con', 'stuff/docker'], cachedirs_switched($docker('/mnt/user/stuff/con'), '/mnt/user/stuff/docker'));
+/* What the page saves: folders to leave out. */
+$args = $image(['skipFolders'=>'Music,I %3C3 it,docker,system', 'skipDocker'=>'', 'skipSystem'=>'']);
+check('leaves out what was ticked', true, has($args, '-e', 'Music', '-e', 'I <3 it'));
+check('but only the switches count for what has one', [false, false], [has($args, '-e', 'docker'), has($args, '-e', 'system')]);
+check('all others are cached, also new ones', false, has($args, '-i'));
+check('leaves out nothing else by default', ['-e', 'system', '-e', 'appdata', '-E', '/mnt/user/docker'], array_slice($image([]), -6));
+check('nothing is ticked by default', '', cachedirs_defaults()['skipFolders']);
+
+$tree = realpath(sys_get_temp_dir()).'/cachedirs_tree_'.getmypid();
+foreach (['a/Movies/Old, 1/x', 'a/Movies/.git', 'b/Movies/New', "b/Movies/line\nbreak", "b/Movies/line\rbreak", 'b/Music', 'b/Closed', 'b/system'] as $dir) mkdir("$tree/$dir", 0777, true);
+touch("$tree/a/Movies/file"); symlink("$tree/b/Music", "$tree/a/Movies/link"); symlink("$tree/b/Movies", "$tree/a/Linked");
+$mounts = ["$tree/a", "$tree/b", "$tree/gone"];
+chmod("$tree/b/Closed", 0);
+if (posix_getuid()) check('one that cannot be read', null, cachedirs_folders($mounts, [], 'Closed'));
+check('an empty one', [], cachedirs_folders($mounts, [], 'Music'));
+check('folders at the top', ['Closed', 'Movies', 'Music'], cachedirs_folders($mounts, ['system']));
+check('folders in a folder, of all disks', ['Movies/.git', 'Movies/New', 'Movies/Old, 1'], cachedirs_folders($mounts, []  , 'Movies'));
+check('not one with a switch', ['Movies/.git', 'Movies/New'], cachedirs_folders($mounts, ['Movies/Old, 1'], 'Movies'));
+foreach (['Movies/../../b', '..', '.', '/Movies', 'Movies/', 'Linked', 'Movies/link', 'Movies/file', 'Nothing', "Movies\0"] as $dir) check("lists nothing for ".json_encode($dir), null, cachedirs_folders($mounts, [], $dir));
+chmod("$tree/b/Closed", 0755);
+exec('rm -r '.escapeshellarg($tree));
+check('safe in a script', '["\u003C/script\u003E \u0026 ü"]', cachedirs_json(['</script> & ü']));
+check('no folders are a list too', '[]', cachedirs_json([]));
+
+check('spaces at the ends of a name', [' Movies/Old ', '%20'], cachedirs_selected(['skipFolders'=>'%20Movies/Old%20,%2520'], 'skipFolders'));
+$args = $image(['skipFolders'=>'Music,Movies/Old%2C [1],docker/x,system/y,Movies']);
+check('leaves out folders in a folder', [true, true, true], [has($args, '-e', 'Music'), has($args, '-e', 'Movies/Old, [1]'), has($args, '-e', 'Movies')]);
+check('only the switches count for what is inside theirs', [false, false], [has($args, '-e', 'docker/x'), has($args, '-e', 'system/y')]);
+check('also deeper in a share', ['Media/apps', 'Media/data2'], cachedirs_excluded(['skipFolders'=>'Media/data,Media/data/x,Media/apps,Media/data2'], ['/mnt/user/Media/data', 'Media', false], ''));
 $image = function($type, $path) {
 	$file = tempnam(sys_get_temp_dir(), 'docker');
 	file_put_contents($file, "DOCKER_IMAGE_TYPE=\"$type\"\nDOCKER_IMAGE_FILE=\"$path\"\n");
@@ -119,21 +163,23 @@ check('nothing to skip with an image file', false, has(args([], NO_APPDATA, ''),
 check('adaptive by default', true, has($args, '-c', '4', '-d', '0'));
 check('fixed, unlimited', true, has(args(['adaptive'=>'0', 'depth'=>'']), '-D', '0'));
 check('"unlimited" depth', true, has(args(['adaptive'=>'0', 'depth'=>'Unlimited']), '-D', '0'));
-$args = args(['include'=>'My Movies,a[b]*(c)', 'depth'=>'07', 'minDepth'=>'2']);
-check('folder with space', true, has($args, '-i', 'My Movies'));
-check('folder with special characters', true, has($args, '-i', 'a\[b\]\*\(c\)'));
-check('folder with comma', true, has(args(['include'=>'Movies%2C HD,Music']), '-i', 'Movies, HD', '-i', 'Music'));
-foreach (['A,B', 'A%2CB', '100% Movies', 'A%252CB', 'I <3 Music', 'A &lt; B', '50%3C'] as $name) check("folder $name survives saving", [$name, 'Music'], cachedirs_selected(['include'=>cachedirs_encode($name).',Music']));
-check('percent sign saved by an old version', ['100% Movies'], cachedirs_selected(['include'=>'100% Movies']));
+$args = args(['skipFolders'=>'My Movies,a[b]*(c)', 'depth'=>'07', 'minDepth'=>'2']);
+check('folder with space', true, has($args, '-e', 'My Movies'));
+check('folder with special characters', true, has($args, '-e', 'a\[b\]\*\(c\)'));
+check('folder with comma', true, has(args(['skipFolders'=>'Movies%2C HD,Music']), '-e', 'Movies, HD', '-e', 'Music'));
+foreach (['A,B', 'A%2CB', '100% Movies', 'A%252CB', 'I <3 Music', 'A &lt; B', '50%3C'] as $name) check("folder $name survives saving", [$name, 'Music'], cachedirs_selected(['skipFolders'=>cachedirs_encode($name).',Music'], 'skipFolders'));
+check('percent sign entered by hand', ['100% Movies'], cachedirs_selected(['skipFolders'=>'100% Movies'], 'skipFolders'));
 check('escaped quotes', ['-e', 'My "Old" \\ Movies\\x', '-e', 'a\\"b'], cachedirs_split('-e "My \\"Old\\" \\\\ Movies\\x" -e \'a\\"b\''));
 check('empty argument', ['-a', ''], cachedirs_split('-a ""'));
 check('leading zero', true, has($args, '-d', '7'));
 /* In an onchange or onclick the ids and names of the fields hide functions with the same name. */
 $page = file_get_contents(__DIR__.'/../source/FolderCachingSettings.page');
+/* Unraid turns & into &amp; there, also in PHP. */
+check('no PHP with & in the text of the page', 0, preg_match('/<\?(?:(?!\?>).)*&(?:(?!\?>).)*\?>/s', explode('<form markdown="1"', $page, 2)[1]));
 preg_match_all('/ on(?:change|click|input)=\\\\?"(\w+)\(/', $page, $called);
 preg_match_all('/ (?:id|name)="(\w+)"/', $page, $fields);
 preg_match_all("/cachedirs_(?:switch|number_input|radios)\\((?:\\\$cfg, )?'(\w+)'/", $page, $made);
-check('page calls functions', ['done', 'openTerminal', 'showFolderList', 'showPoolList', 'showPressure', 'tickFolders'], (function($names) { sort($names); return $names; })(array_unique($called[1])));
+check('page calls functions', ['done', 'openTerminal', 'showPoolList', 'showPressure', 'tickFolders'], (function($names) { sort($names); return $names; })(array_unique($called[1])));
 check('page has fields', true, in_array('service', $made[1]) && in_array('flash', $made[1]) && in_array('maximum', $made[1]));
 check('not hidden by a field', [], array_values(array_intersect($called[1], array_merge($fields[1], $made[1]))));
 preg_match("/cachedirs_radios\('flash', .*?\[(.*)\]\)/", $page, $radios);
@@ -145,7 +191,7 @@ $switches = array_column($found, null, 1);
 $saved = fn($name, $on) => args([$name => $switches[$name][$on ? 2 : 3]]);
 check('a switch in the page that is off saves its hidden value', 1, preg_match('/^<input type="hidden" name="a" value="0"><input type="checkbox" [^>]*name="a" value="1"[^>]*>$/', cachedirs_switch(['a'=>'0'], 'a', 'A', '1', '0')));
 check('and a disabled one saves nothing', 2, preg_match_all('/<input [^>]* disabled>/', cachedirs_switch(['a'=>'1'], 'a', 'A', '1', '0', true)));
-check('ten switches', 10, count($switches));
+check('eleven switches', 11, count($switches));
 check('switch service', ['1', '0'], array_slice($switches['service'], 2));
 check('switch log', true, has($saved('log', true), '-l', 'on') && has($saved('log', false), '-l', 'off'));
 check('switch suspend pauses', true, !has($saved('suspend', true), '-S') && has($saved('suspend', false), '-S'));

@@ -48,6 +48,7 @@ Usage: $self [options]
 What to cache:
  -i NAME  =   cache only this top level folder (may be repeated, may be a pattern)
  -e NAME  =   leave out this top level folder (may be repeated, may be a pattern)
+              With a slash, as in Movies/Old, what is inside this folder. That is not a pattern
  -E PATH  =   leave out what is inside this folder, given in full, for example /mnt/user/system/docker (may be repeated)
               It is left out on every disk and pool. With just a disk or pool, such as /mnt/fast, that is not scanned.
               But -u looks at all disks
@@ -57,7 +58,6 @@ What to cache:
  -o NAME  =   of the pools scan only this one, even if it is flash storage (may be repeated, '' for no pool at all)
  -u       =   also scan the user shares (/mnt/user)
  -x       =   also scan all drives mounted by Unassigned Devices (/mnt/disks), -i does not apply to them
- -n NAME  =   leave out this top level folder on those drives only (may be repeated, may be a pattern)
  -a ARGS  =   arguments for find, replaces the default '-noleaf'. Actions that change files or run programs are refused
 
 How deep:
@@ -80,7 +80,8 @@ How often and how long:
 System:
  -p NN    =   set vfs_cache_pressure (default=10). Lower keeps folders in memory longer. At least 1,
               with 0 Linux would never release them, and could run out of memory
- -U NN    =   limit the memory of each process to NN KiB (default=50000), 0 sets no limit
+ -U NN    =   limit the memory of each process to NN KiB (default=50000), 0 sets no limit.
+              A long list of folders to leave out gets more
  -l on    =   log to $log_file, -l off removes the log
  -s       =   log the number of folders instead of their names
  -z       =   log the settings on one line
@@ -95,7 +96,8 @@ count_folders=0
 one_line=0
 action=start
 include_array=()
-exclude_array=() unassigned_exclude=()
+exclude_array=()
+exclude_below=()
 exclude_paths=()
 scan_user_shares=0
 scan_unassigned=0
@@ -204,13 +206,14 @@ make_report() {
   [ -n "$zip" ]
 }
 
-while getopts "a:p:m:M:c:d:D:e:E:i:l:n:o:FfHIszBbwuvVhqSU:t:W:X:Y:Z:LTPx" option; do
+while getopts "a:p:m:M:c:d:D:e:E:i:l:o:FfHIszBbwuvVhqSU:t:W:X:Y:Z:LTPx" option; do
   case $option in
   a ) find_options=$OPTARG ;;
   c ) min_depth="$OPTARG" ;;
   d ) max_depth="$OPTARG" ;;
   D ) fixed_depth="$OPTARG" ;;
-  e ) exclude_array+=("$OPTARG") ;;
+  e ) OPTARG=${OPTARG%"${OPTARG##*[^/]}"}
+      if [[ "$OPTARG" == */* ]] ; then exclude_below+=("$OPTARG") ; else exclude_array+=("$OPTARG") ; fi ;;
   E ) exclude_paths+=("$OPTARG") ;;
   f ) mount_args+=(flash) ;;
   F ) foreground=1 ;;
@@ -227,7 +230,6 @@ while getopts "a:p:m:M:c:d:D:e:E:i:l:n:o:FfHIszBbwuvVhqSU:t:W:X:Y:Z:LTPx" option
   L ) action=diagnostics ;;
   m ) min_pause="$OPTARG" ;;
   M ) max_pause="$OPTARG" ;;
-  n ) unassigned_exclude+=("$OPTARG") ;;
   o ) mount_args+=("pool=$OPTARG") ;;
   p ) wanted_pressure=$OPTARG ;;
   P ) action=count ;;
@@ -364,6 +366,26 @@ if (( skip_hidden )) ; then
 fi
 # usage: escaped text characters: put a backslash before each of these characters
 escaped() { sed "s/[$2]/\\\\&/g" <<<"$1"; }
+# In KiB. We measured that find needs up to 1500 bytes for each character, when it finds all these folders
+memory_for_list=0
+# usage: leave_out start folder...  All of them are regular expressions
+# Together in one test, because with hundreds of tests find needs much longer. But an argument has a maximum length.
+leave_out() {
+  # So that lengths are in bytes
+  local LC_ALL=C folder list="" on=(! -path "/mnt/disks/*")
+  [[ "$1" == /mnt/disks/* ]] && on=(-path "/mnt/disks/*")
+  for folder in "${@:2}" ""; do
+    if [[ -n "$list" && ( -z "$folder" || ${#list} -gt 25000 ) ]] ; then
+      skip_args+=(-type d "${on[@]}" -regex "$1\\($list\\)" -prune -o)
+      (( memory_for_list += ${#list} * 2 ))
+      list=""
+    fi
+    [ -n "$folder" ] && list+="${list:+\\|}$folder"
+  done
+}
+# below: on every disk, pool and drive. on_disks: not on the drives of Unassigned Devices. on_drives: just there
+on_disks=() on_drives=()
+mapfile -t below < <((( ${#exclude_below[@]} )) && printf '%s\n' "${exclude_below[@]}" | sed 's/[][\\.*^$+?]/\\&/g')
 for path in "${exclude_paths[@]}"; do
   path=${path%"${path##*[^/]}"}
   [[ "$path" =~ ^/mnt/(remotes|rootshare|addons)(/|$) ]] && fail "-E: '$path' is not on a disk that is scanned"
@@ -374,12 +396,15 @@ for path in "${exclude_paths[@]}"; do
   fi
   [[ "$path" =~ ^/mnt/(disks/)?[^/]+/(.*[^/])$ ]] || fail "-E needs a disk, a pool, or a folder below those or /mnt/user, not '$path'"
   # A share can be on any disk, but a drive of Unassigned Devices is on its own
-  folder=${BASH_REMATCH[2]}
-  regex="/mnt/[^/]+/$(escaped "$folder" '][\\.*^$+?')"
-  [ -n "${BASH_REMATCH[1]}" ] && regex=$(escaped "$path" '][\\.*^$+?')
-  # Compare the name first, that is faster
-  skip_args+=(-type d -name "$(escaped "${folder##*/}" '][\\*?')" -regex "$regex" -prune -o)
+  if [ -n "${BASH_REMATCH[1]}" ] ; then
+    on_drives+=("$(escaped "${path#/mnt/disks/}" '][\\.*^$+?')")
+  else
+    on_disks+=("$(escaped "${BASH_REMATCH[2]}" '][\\.*^$+?')")
+  fi
 done
+leave_out "/mnt/[^/]+/" "${below[@]}" "${on_disks[@]}"
+leave_out "/mnt/disks/[^/]+/" "${below[@]}"
+leave_out "/mnt/disks/" "${on_drives[@]}"
 # find knows from the folder what is a file, and does not look at its inode unless asked to.
 # But a folder listing needs the inodes, so test something that is only found there.
 # No inode has 0 links, so -prune never runs. It is there because find 4.9 (our test machine)
@@ -436,7 +461,6 @@ find_folders() {
     if [[ "$2" == /mnt/disks/* ]] ; then
       # Folders are chosen among the shares, and such a drive is no part of them
       (( skip_hidden )) && [[ "$name" == .* ]] && continue
-      matches "$name" "${unassigned_exclude[@]}" && continue
     else
       (( ${#include_array[@]} )) && ! matches "$name" "${include_array[@]}" && continue
     fi
@@ -445,6 +469,7 @@ find_folders() {
   done < <(set -o pipefail ; timeout "$1" find "${@:2}" -mindepth 1 -maxdepth 1 -ignore_readdir_race -links 0 -prune , -type d -printf '%f\0' 2>/dev/null | sort -z)
   wait $! # so that its reads are counted as ours
   status=$?
+  folders_seen=${#seen[@]}
   problem=""
   if (( status == 1 && ${#seen[@]} )) ; then
     problem="cannot read all folders on ${*:2}"
@@ -684,7 +709,7 @@ count_view_files() {
 
 # Shown on the settings page. usage: write_state cached|reading|slow|waiting|paused
 write_state() {
-  printf '%s="%s"\n' mount "$mount" state "$1" depth "$depth" folders "${#folders[@]}" entries "$entries" complete "$complete" \
+  printf '%s="%s"\n' mount "$mount" state "$1" depth "$depth" found "$folders_seen" folders "${#folders[@]}" entries "$entries" complete "$complete" \
     problem "${problem//[\"$'\n']/ }" milliseconds "$milliseconds" scanned "$scanned" \
     view_files "$view_files_found" view_files_cached "$view_files_cached" pid "$BASHPID" > "$state.new" && mv -f "$state.new" "$state.ini"
   # Log what changed, not every scan
@@ -1035,6 +1060,7 @@ rm -rf "$state_dir"
 rm -f "$status_file"
 mkdir -p "$state_dir"
 
+folders_seen=0
 folders=()
 (( ${#mounts[@]} )) && find_folders "$timeout_reading" "${mounts[@]}"
 if (( count_folders )) ; then
@@ -1066,7 +1092,7 @@ done
 
 # Whoever uses the server goes first
 renice -n 10 -p $$ >/dev/null 2>&1
-(( memory_limit > 0 )) && ulimit -v "$memory_limit"
+(( memory_limit > 0 )) && ulimit -v $(( memory_limit + memory_for_list ))
 set_cache_pressure
 
 # Start a worker for each mount, and look after the log until the lock file is gone

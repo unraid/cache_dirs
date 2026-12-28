@@ -49,6 +49,10 @@ function cachedirs_row(array $scan, bool $view_files): string {
 		'paused'  => ['fa-pause-circle', 'orange-text', _('Paused for the mover')],
 	];
 	[$icon, $color, $text] = $states[$scan['state']] ?? ['fa-question-circle', 'orange-text', htmlspecialchars($scan['state'])];
+	if ($scan['state'] === 'cached' && ($scan['folders'] ?? '') === '0' && $scan['entries'] === '0') {
+		$empty = ($scan['found'] ?? '') === '0';
+		[$icon, $color, $text] = ['fa-minus-circle', '', $empty ? _('Nothing to cache, there are no folders') : _('Nothing to cache, all folders are left out')];
+	}
 	/* A complete scan with a problem had to skip something, see the log. */
 	$problem = $scan['problem'] ?? '';
 	if ($scan['complete'] && $problem != '') {
