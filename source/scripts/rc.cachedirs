@@ -5,7 +5,6 @@
 plugin=/usr/local/emhttp/plugins/dynamix.cache.dirs
 execute=$plugin/scripts/cache_dirs
 helper=$plugin/include/cachedirs.php
-default=$plugin/default.cfg
 saved=/boot/config/plugins/dynamix.cache.dirs/dynamix.cache.dirs.cfg
 status=/var/run/cache_dirs.status
 
@@ -19,10 +18,9 @@ running() {
 	pgrep -f "^[^ ]*bash $execute -z( |\$)" >/dev/null
 }
 
+# It is off until somebody turns it on, which saves the file
 enabled() {
-	local cfg=$default
-	[[ -f $saved ]] && cfg=$saved
-	grep -q '^service="1"' "$cfg"
+	grep -q '^service="1"' "$saved" 2>/dev/null
 }
 
 start_scanner() {
@@ -35,7 +33,7 @@ start_scanner() {
 	# A scanner we did not start, such as the one of the version before an update
 	"$execute" -q &>/dev/null
 	list=$(mktemp /var/run/cache_dirs_args.XXXXXX) || return 1
-	if ! error=$(php "$helper" args 2>&1 >"$list"); then
+	if ! error=$(php "$helper" args start 2>&1 >"$list"); then
 		rm -f "$list"
 		log "cache_dirs not started. $error"
 		echo "error=\"${error//\"/\'}\"" >$status

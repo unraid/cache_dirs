@@ -72,11 +72,16 @@ The older scripts do not, so adding a level can wake a disk. Version 3 waits unt
 The older scripts use one depth for the whole server, so one disk with very many files holds back all the others.
 Version 3 has a worker for each disk or pool, and each finds its own depth.
 
-**5. There are fewer technical settings.**
+**5. New shares are cached by themselves.**
+The older versions saved a list of the shares you had when you clicked **Apply**, and scanned only those. A share that
+you created later was never scanned, until you went back to the settings, selected it, and clicked **Apply** again.
+Version 3 caches all folders, except for those you [exclude](#excluded-folders).
+
+**6. There are fewer technical settings.**
 Seven technical settings, such as timeouts and a memory limit, are off the page. They have fixed defaults that you can
 still change under *User defined options*. The new settings are about what you want in memory.
 
-**6. You can see what it does.**
+**7. You can see what it does.**
 The status shows for each disk what is in memory, live. Before, you had to read a log.
 
 | | Original | Modified | Version 3 |
@@ -85,6 +90,7 @@ The status shows for each disk what is in memory, live. Before, you had to read 
 | Notices what fell out of memory | By guessing, and not without `rdevLastIO` | By disk activity and time, for the array only | By what its own scan read |
 | Checks if a disk is asleep | No | No | Yes, except for the first scan after a start |
 | Depth | One for the server | One for the server | One for each disk |
+| Caches new shares | Only after you select them in the settings | Only after you select them in the settings | Yes |
 | Status of each disk on the page | No | No | Yes |
 | Folder view files, unassigned drives | No | No | Yes |
 | Puts the cache pressure back when it stops | No | Yes | Yes |
@@ -130,7 +136,7 @@ That is all most servers need. Disks may spin up now, because the folders have t
 happens when the array starts, and each time you click **Apply**.
 
 The table at the top shows how each disk is doing. When it says **In memory** and **All** levels, you can look through
-the folders on that disk without waking it. That does not count for what is [left out](#included-folders), such as
+the folders on that disk without waking it. That does not count for what is [left out](#excluded-folders), such as
 `appdata` and hidden folders.
 
 > [!TIP]
@@ -162,6 +168,8 @@ The table updates by itself every two seconds. It never wakes a disk.
 | 🌙 **Incomplete, waiting until the disk is awake** | Something is missing, but the disk sleeps. It is not woken for that | Nothing. It goes on when something else wakes the disk |
 | 🔄 **Loading into memory** | It reads the folders from disk. Normal after a start | Wait. If it never ends, see [Questions](#it-keeps-loading-into-memory) |
 | ⏳ **Not finished, taking more time** | A scan ran out of time without missing anything | Nothing. The next one gets more time |
+| ➖ **Nothing to cache, there are no folders** | The disk or pool is empty, or has only files at the top | Nothing |
+| ➖ **Nothing to cache, all folders are left out** | You excluded all folders on this disk or pool, or they are skipped, such as `appdata` and `system` | Nothing. To cache them, see [Excluded folders](#excluded-folders) |
 | ❌ **Stopped unexpectedly** | The scanner of this disk has ended, for example because memory ran out | Turn **Folder caching** off and click **Apply**, then turn it on again the same way. If it comes back, [report it](#how-do-i-report-a-problem) |
 
 **While the mover runs**, scanning pauses so that the mover has the disks for itself:
@@ -212,18 +220,19 @@ A drive has its own row in the table:
 
 ![The status with a USB drive](docs/images/status-unassigned.png)
 
-### Included folders
+### Skip system folder
 
-By default all folders are cached, also those you create later.
+![The switch to skip the system folder](docs/images/setting-system.png)
 
-![All folders are included](docs/images/setting-folders.png)
+Unraid keeps the image files of Docker and virtual machines in the folder `system`. There is seldom a reason to look
+through it, so it is left out by default. When you turn this off, it is cached like other folders.
 
-Choose **Only selected folders** to cache just some of them. Fewer folders need less memory, and are more likely to
-stay there.
+If `appdata` or the Docker folder is inside `system`, it is skipped as well. Its own switch means nothing then, so it is
+hidden until you turn this one off.
 
-![A list of folders to tick](docs/images/setting-folders-selected.png)
-
-`appdata`, `system` and `.Recycle.Bin` are left out by default.
+> [!TIP]
+> Look at what is in `system` before you turn this off. If Docker once stored its image there as a directory, that may
+> have left a very large number of files behind.
 
 ### Include appdata, and Skip Docker folder
 
@@ -246,7 +255,32 @@ switch is gray:
 ![The switch to skip hidden folders](docs/images/setting-hidden.png)
 
 The names of hidden folders start with a dot, such as `.git`. They often hold very many small files that you never
-look at. A hidden folder that you ticked yourself is still cached.
+look at.
+
+### Excluded folders
+
+All folders are cached, also those you create later. The ones you left out are listed here. Fewer folders need less memory,
+and are more likely to stay there.
+
+![A Select button, and behind it the four folders that are left out](docs/images/setting-folders-list.png)
+
+**Select** opens a tree of your folders. Tick the ones to leave out.
+
+![A tree of folders. Two shares are ticked to leave them out, and one folder inside Documents](docs/images/setting-folders.png)
+
+Click the arrow in front of a folder to see the folders inside, and tick just some of them. Without an arrow there are
+none. Behind a closed folder you see how many you left out inside. **Select** and the arrows read your folders, so they
+can wake up a disk if these are not in memory.
+
+A folder counts by its name and place, on every disk, pool and unassigned drive. If you rename or move it, it is cached
+again. The tree then still shows the old one, as *not found on a scanned disk*, until you remove its tick.
+
+`system`, appdata, the Docker folder and hidden folders are left out by default. They have switches, described above. The
+first three are not in the tree, and hidden folders only when you do not skip those.
+
+> [!NOTE]
+> Versions before 3 had a list of folders to *include*. It is not used any more, because it left out every new folder.
+> If you had left some out there, tick them here once.
 
 ### Cache folder view files
 
@@ -315,7 +349,7 @@ You rarely need these. The section opens by itself when you changed something in
 |---|---|
 | Media on array disks that should sleep | The defaults |
 | A pool with SSDs only, and you want faster browsing | **Hard disks and flash storage** |
-| Very many files and little memory | **Only selected folders** with the ones you browse, or a **Maximum depth** |
+| Very many files and little memory | **Excluded folders** for all that you do not browse, or a **Maximum depth** |
 | You often work in `appdata` | **Include appdata**. If it is on an SSD pool, also choose **Hard disks and flash storage**, or tick that pool *and* the others you want |
 | A USB disk that stays connected | **Unassigned drives** |
 | Your disks never sleep | The defaults. Browsing still gets faster |
@@ -374,7 +408,7 @@ it often, try a lower **Cache pressure**, or cache fewer folders.
 
 There are more files than fit in memory, or other programs need that memory. In this order, try to:
 
-1. Leave out what you do not browse, with **Only selected folders**.
+1. Leave out what you do not browse, with **Excluded folders**.
 2. Lower the **Cache pressure**.
 3. Set a **Maximum depth**.
 
@@ -432,7 +466,7 @@ The page starts a script for you. You can enter these options under **User defin
 
 | Option | What it does |
 |---|---|
-| `-e "My Folder"` | Leave out this top level folder |
+| `-e "Old*"` | Leave out all top level folders with a name like this. For a single one, see [Excluded folders](#excluded-folders) |
 | `-E /mnt/user/Media/Old` | Leave out what is inside this folder, on every disk |
 | `-T` | Scan one disk at a time |
 | `-t 3600` | Try deeper levels again after an hour at most |
@@ -452,6 +486,7 @@ Folder Caching does not start.
 | `source/scripts/cache_dirs` | The scanner |
 | `source/FolderCachingSettings.page` | The settings page |
 | `source/include/cachedirs.php` | Turns the settings into options, and finds the disks |
+| `source/include/folders.php` | The folders inside a folder, for the tree of excluded folders |
 | `source/include/status.php` | The status table |
 | `tests/` | The tests |
 

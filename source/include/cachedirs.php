@@ -15,11 +15,11 @@
  *                              one line per scannable mount: <path> TAB <device> [<device> ...]
  *                              flash: also flash storage, pool: of the pools only these,
  *                              saved: what the saved settings say
- *   php cachedirs.php args     cache_dirs arguments for the saved settings, NUL terminated
+ *   php cachedirs.php args [start]
+ *                              cache_dirs arguments for the saved settings, NUL terminated
+ *                              start: fails when folder caching is off
  */
 
-const CACHEDIRS_SKIP    = ['appdata', 'system', '.Recycle.Bin'];
-const CACHEDIRS_FLASH   = '/boot/config/plugins/dynamix.cache.dirs/dynamix.cache.dirs.cfg';
 const CACHEDIRS_DEFAULT = __DIR__.'/../default.cfg';
 const CACHEDIRS_DOCKER  = '/boot/config/docker.cfg';
 const CACHEDIRS_DISKS   = '/var/local/emhttp/disks.ini';
@@ -146,42 +146,105 @@ function cachedirs_switch($cfg, $name, $label, $on, $off, $disabled = false) {
 	return "<input type=\"hidden\" name=\"$name\" value=\"$off\"$disabled><input type=\"checkbox\" role=\"switch\" class=\"cd-switch\" name=\"$name\" value=\"$on\" aria-label=\"$label\"$checked$disabled>";
 }
 
-/* Folders that are left out unless someone asks for them. */
+/* Whether a path is in the top level folder system, on a share, disk, pool or unassigned drive. */
+function cachedirs_in_system(string $path): bool {
+	return preg_match('#^/mnt/(?:disks/[^/]+|(?!disks/)[^/]+)/system(?:/|$)#', $path) === 1;
+}
+
+/* Including appdata means nothing while it is in the folder system and that one is skipped. */
+function cachedirs_appdata_included(array $cfg, array $appdata): bool {
+	$skipped = ($cfg['skipSystem'] ?? '1') === '1' && cachedirs_in_system($appdata[0]);
+	return ($cfg['appdata'] ?? '') === '1' && !$skipped;
+}
+
+/* A path without the disk, pool or share at its start, or nothing. */
+function cachedirs_below(string $path): string {
+	return preg_match('#^/mnt/(?!(?:disks|remotes|rootshare|addons)/)[^/]+/(.+)$#', $path, $part) ? $part[1] : '';
+}
+
+/* Folders that have a switch. They are not in the tree on the page, only the switch counts. */
+function cachedirs_switched(array $appdata, string $docker): array {
+	return array_values(array_filter(['system', cachedirs_below($appdata[0]) ?: $appdata[1], cachedirs_below($docker)], 'strlen'));
+}
+
+/* The folders ticked on the page, to leave out: top level folders like Movies, and others like Movies/Old. */
+function cachedirs_excluded(array $cfg, array $appdata, string $docker): array {
+	$switched = cachedirs_switched($appdata, $docker);
+	return array_values(array_filter(cachedirs_selected($cfg, 'skipFolders'), function($folder) use ($switched) {
+		foreach ($switched as $parent) if (strncmp("$folder/", "$parent/", strlen($parent) + 1) === 0) return false;
+		return true;
+	}));
+}
+
+/* Folders that a switch leaves out. The Docker folder is left out by its path. */
 function cachedirs_skipped(array $cfg, array $appdata): array {
-	[, $folder, $own] = $appdata;
-	if (($cfg['appdata'] ?? '') === '1') return array_values(array_diff(CACHEDIRS_SKIP, [$folder]));
-	return array_values(array_unique(array_merge(CACHEDIRS_SKIP, $own ? [$folder] : [])));
+	$skip = ($cfg['skipSystem'] ?? '1') === '1' ? ['system'] : [];
+	if ($appdata[2] && !cachedirs_appdata_included($cfg, $appdata)) $skip[] = $appdata[1];
+	return $skip;
 }
 
-/* The same, but a folder that was selected is never left out. */
-function cachedirs_left_out(array $cfg, array $appdata): array {
-	return array_values(array_diff(cachedirs_skipped($cfg, $appdata), cachedirs_selected($cfg)));
-}
-
-/* Top level folders on the given mounts to choose from. */
-function cachedirs_folders(array $mounts, array $hidden = CACHEDIRS_SKIP): array {
-	$folders = [];
-	foreach ($mounts as $mount) {
-		foreach (@scandir($mount) ?: [] as $name) {
-			if ($name !== '.' && $name !== '..' && is_dir("$mount/$name") && !is_link("$mount/$name")) $folders[$name] = true;
-		}
+/* The folders on the given mounts to choose from: at the top, or in the folder $dir. One that has folders inside
+ * ends with a slash, and with /. when these are all hidden. Symbolic links are not scanned, so they are neither
+ * listed nor followed. Only find can tell a folder without reading about each file. A folder with two links has no
+ * folders inside, so there is no need to look for them among many files. Filesystems that do not count have one link.
+ * Nothing is returned when it is not there or cannot be read. */
+function cachedirs_folders(array $mounts, array $hidden, string $dir = ''): ?array {
+	if (strpos($dir, "\0") !== false) return null;
+	$paths = array_map(fn($mount) => $dir === '' ? $mount : "$mount/$dir", $mounts);
+	$paths = array_values(array_filter($paths, fn($path) => realpath($path) === $path && is_dir($path)));
+	if (!$paths) return null;
+	$find = proc_open(array_merge(['find'], $paths, ['-mindepth', '1', '-maxdepth', '2', '-type', 'd', '-print0', '-links', '2', '-prune']), [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+	if (!$find) return null;
+	$folders = $inside = [];
+	$hidden = array_flip($hidden);
+	$top = array_flip($paths);
+	foreach (explode("\0", stream_get_contents($pipes[1]), -1) as $path) {
+		/* A folder, or one inside of it. */
+		$path = implode('/', array_slice(explode('/', $path), isset($top[substr($path, 0, (int)strrpos($path, '/'))]) ? -1 : -2));
+		/* The settings file cannot hold a line break, and the browser cannot send back what is not UTF-8. */
+		if (!preg_match('/^[^[:cntrl:]]+$/Du', $path) || isset($hidden[$dir === '' ? $path : "$dir/$path"])) continue;
+		[$name, $child] = explode('/', $path) + [1 => ''];
+		if ($child === '') $folders[$name] = $dir === '' ? $name : "$dir/$name";
+		elseif ($child[0] !== '.') $inside[$name] = '/';
+		else $inside[$name] ??= '/.';
 	}
-	$folders = array_diff(array_map('strval', array_keys($folders)), $hidden);
+	fclose($pipes[1]);
+	/* When only some could not be read, show the others. */
+	if (proc_close($find) !== 0 && !$folders) return null;
 	natcasesort($folders);
-	return array_values($folders);
+	return array_map(fn($name) => $folders[$name].($inside[$name] ?? ''), array_keys($folders));
 }
 
-/* The saved selection is separated by commas, so those in a name are encoded. */
+/* The mounts with folders to choose from, for the saved settings. */
+function cachedirs_choice_mounts(array $cfg, array $disks): array {
+	$docker = cachedirs_docker_folder();
+	$mounts = array_keys(cachedirs_mounts($disks, true, ...cachedirs_storage($cfg)));
+	if (($cfg['unassigned'] ?? '') === '-x') $mounts = array_merge($mounts, array_keys(cachedirs_unassigned(file_get_contents('/proc/mounts'))));
+	/* It can have a pool to itself. */
+	return ($cfg['skipDocker'] ?? '1') === '1' ? array_diff($mounts, [$docker]) : $mounts;
+}
+
+function cachedirs_choices(array $cfg, array $disks, string $dir = ''): ?array {
+	return cachedirs_folders(cachedirs_choice_mounts($cfg, $disks), cachedirs_switched(cachedirs_appdata(), cachedirs_docker_folder()), $dir);
+}
+
+/* Also safe inside a script on the page. */
+function cachedirs_json(array $list): string {
+	return json_encode($list, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+}
+
+/* The saved selection is separated by commas, so those in a name are encoded. So is what
+ * parse_plugin_cfg takes for HTML: it would remove everything after a < from the settings. */
+const CACHEDIRS_ENCODED = ['%'=>'%25', ','=>'%2C', '<'=>'%3C', '&'=>'%26'];
 function cachedirs_encode(string $name): string {
-	return strtr($name, ['%'=>'%25', ','=>'%2C']);
+	return strtr($name, CACHEDIRS_ENCODED);
 }
 
 /* Any other percent sign is from a version that did not encode names. */
-function cachedirs_selected(array $cfg, string $key = 'include'): array {
-	/* Other versions of this plugin may have saved a star for all folders. */
-	if (trim($cfg[$key] ?? '') === '*') return [];
+function cachedirs_selected(array $cfg, string $key): array {
 	$names = array_filter(array_map('trim', explode(',', $cfg[$key] ?? '')), 'strlen');
-	return array_map(fn($name) => strtr($name, ['%25'=>'%', '%2C'=>',']), array_values($names));
+	/* The page encodes a space at the start or end, it would get lost here. */
+	return array_map(fn($name) => strtr($name, array_flip(CACHEDIRS_ENCODED) + ['%20'=>' ']), array_values($names));
 }
 
 /* Match a folder name literally where cache_dirs expects a pattern. */
@@ -223,7 +286,7 @@ function cachedirs_check_other(array $words): void {
 		if (!preg_match('/^-[^-]/', $word)) throw new InvalidArgumentException("User defined options: unexpected '$word'");
 		for ($j = 1; $j < strlen($word); $j++) {
 			$flag = $word[$j];
-			if (strpos('acdDeEilmMnoptUWXYZ', $flag) !== false) {
+			if (strpos('acdDeEilmMoptUWXYZ', $flag) !== false) {
 				if ($j === strlen($word) - 1 && !isset($words[++$i])) throw new InvalidArgumentException("User defined options: -$flag needs a value");
 				break;
 			}
@@ -278,17 +341,15 @@ function cachedirs_args(array $cfg, ?array $appdata = null, ?string $docker = nu
 		array_push($args, '-D', (string)$depth);
 	}
 
-	$folders = cachedirs_selected($cfg);
-	if ($folders) {
-		if (($cfg['appdata'] ?? '') === '1') $folders = array_unique(array_merge($folders, [$appdata[1]]));
-		foreach ($folders as $folder) array_push($args, '-i', cachedirs_literal($folder));
+	/* Versions before 3 saved the folders to include. That is not used any more, it left out new ones. */
+	$out = array_merge(cachedirs_skipped($cfg, $appdata), cachedirs_excluded($cfg, $appdata, $docker));
+	foreach (array_unique($out) as $folder) {
+		/* Only the name of a top level folder is a pattern. */
+		array_push($args, '-e', strpos($folder, '/') === false ? cachedirs_literal($folder) : $folder);
 	}
-	/* No selection means every folder, including those created later. With one these are left out
-	   anyway, but not on unassigned drives. Do not use -e then, it goes before an -i entered by hand. */
-	foreach (cachedirs_left_out($cfg, $appdata) as $folder) array_push($args, $folders ? '-n' : '-e', cachedirs_literal($folder));
 
 	/* Deeper than a top level folder, it is left out without what is around it. */
-	if (!$appdata[2] && ($cfg['appdata'] ?? '') !== '1') array_push($args, '-E', $appdata[0]);
+	if (!$appdata[2] && !cachedirs_appdata_included($cfg, $appdata)) array_push($args, '-E', $appdata[0]);
 	if ($docker !== '' && ($cfg['skipDocker'] ?? '1') === '1') array_push($args, '-E', $docker);
 
 	$other = cachedirs_split($cfg['other'] ?? '');
@@ -301,14 +362,23 @@ function cachedirs_unescape(array $cfg): array {
 	return array_map(fn($value) => preg_match('/(?<!\\\\)(\\\\\\\\)*"/', $value) ? $value : preg_replace('/\\\\(["\\\\])/', '$1', $value), $cfg);
 }
 
+/* The saved settings on top of the defaults. The page, the status and the scanner all read them here,
+ * so that they never see different ones. */
 function cachedirs_config(): array {
-	$cfg = @parse_ini_file(CACHEDIRS_DEFAULT, false, INI_SCANNER_RAW) ?: [];
-	if (is_file(CACHEDIRS_FLASH)) {
-		$saved = @parse_ini_file(CACHEDIRS_FLASH, false, INI_SCANNER_RAW);
-		if ($saved === false) throw new InvalidArgumentException('The settings file cannot be read');
-		$cfg = array_replace($cfg, $saved);
+	global $docroot;
+	$docroot ??= ($_SERVER['DOCUMENT_ROOT'] ?? '') ?: '/usr/local/emhttp';
+	if (!function_exists('parse_plugin_cfg')) require_once "$docroot/webGui/include/Wrappers.php";
+	try {
+		$cfg = @parse_plugin_cfg('dynamix.cache.dirs', false, INI_SCANNER_RAW);
+	} catch (TypeError $error) {
+		/* Before Unraid 7.2 it cannot handle a damaged file. Use the defaults, as later versions do. */
+		$cfg = cachedirs_defaults();
 	}
 	return cachedirs_unescape($cfg);
+}
+
+function cachedirs_defaults(): array {
+	return @parse_ini_file(CACHEDIRS_DEFAULT, false, INI_SCANNER_RAW) ?: [];
 }
 
 if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
@@ -326,7 +396,10 @@ if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
 			foreach (cachedirs_unassigned(file_get_contents('/proc/mounts')) as $mount => $devices) echo $mount, "\t", implode(' ', $devices), "\n";
 			break;
 		case 'args':
-			foreach (cachedirs_args(cachedirs_config()) as $arg) echo $arg, "\0";
+			$cfg = cachedirs_config();
+			/* rc.cachedirs only starts when the file says it is on. */
+			if (in_array('start', $argv, true) && ($cfg['service'] ?? '') !== '1') throw new InvalidArgumentException('The settings file cannot be read');
+			foreach (cachedirs_args($cfg) as $arg) echo $arg, "\0";
 			break;
 		default:
 			throw new InvalidArgumentException('Usage: cachedirs.php mounts|unassigned|args');
