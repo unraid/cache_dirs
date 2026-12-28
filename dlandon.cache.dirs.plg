@@ -2,12 +2,11 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name		"dynamix.cache.dirs">
 <!ENTITY author		"Limetech">
-<!ENTITY version	"2025.03.06">
+<!ENTITY version	"2026.12.27">
 <!ENTITY launch		"Settings/FolderCachingSettings">
 <!ENTITY gitURL		"https://raw.githubusercontent.com/unraid/cache_dirs/master">
 <!ENTITY pluginURL	"&gitURL;/dlandon.cache.dirs.plg">
-<!ENTITY source		"/boot/config/plugins/&name;/&name;">
-<!ENTITY MD5		"7f94a6577309b3010bae3ba6cf65a409">
+<!ENTITY MD5		"bcad08bb47a84e7577c45a1ff7e49421">
 ]>
 <PLUGIN	name="&name;"
 		author="&author;"
@@ -20,6 +19,31 @@
 <CHANGES>
 ##&name;
 ###&version;
+- Changed: Complete rewrite of the scanner and the settings page
+- Added: Status table for each disk and pool, updated every two seconds
+- Added: Each disk and pool has its own folder depth
+- Added: Sizes and dates are kept in memory too, for faster browsing
+- Added: Storage to scan - all hard disks, flash storage as well, or the hard disks of the array and selected pools
+- Added: Unassigned drives - also cache drives mounted by Unassigned Devices (default off)
+- Added: Include appdata (default off)
+- Added: Skip Docker folder, when Docker stores its image as a directory (default on)
+- Added: Skip system folder (default on)
+- Added: Excluded folders - select shares, or folders inside them, in a folder tree
+- Added: Skip hidden folders (default on)
+- Added: Cache folder view files - .DS_Store, desktop.ini, folder.jpg and the like (default on)
+- Added: Get diagnostics
+- Changed: Requires Unraid 7.0.0 or later
+- Changed: Cache pressure is a slider from 1 to 100. A saved 0 becomes 1, more than 100 becomes 100
+- Changed: Flash storage is not scanned by default
+- Changed: All folders are cached, also new ones, except for those you exclude or skip with a setting. The old list of included folders is not used any more, so select once what to leave out
+- Fixed: Disks kept awake or woken because Unraid 7 no longer reports their last use
+- Fixed: Sleeping disks are not woken to add folder levels. The first scan after a start can still wake them, and so can a later one when Linux forgot something
+- Fixed: Folder names with spaces, commas, quotes and brackets
+- Fixed: Starting and stopping the array does not wait for a scan
+- Fixed: Cache pressure is restored when folder caching stops
+- Removed: Settings for scan timeouts, waiting for a disk in use, the interval while reading, one disk at a time and the memory limit. The scanner adjusts itself. Saved values are ignored, the options still work under User defined options
+
+###2025.03.06
 - Add: Change to Unraid repository.
 
 ###2025.01.28
@@ -157,7 +181,9 @@
   <!--
 Copyright 2023, Bergware International
 Copyright 2024-2025, Dan Landon
-Dynamix Folder Caching - Store names in memory to avoid disk spin-ups. Makes use of cache_dirs script written by Joe L. and updated by Alex R. Berg
+Copyright 2025-2026, Lime Technology
+Dynamix Folder Caching - Keeps names, sizes and dates in memory to avoid disk spin-ups. The cache_dirs script was written by Joe L. and updated by Alex R. Berg,
+version 3 is a rewrite.
 -->
 
 <!--
@@ -169,98 +195,83 @@ Get the plugin bundle.
 </FILE>
 
 <!--
-The 'pre-install' script.
--->
-<FILE Run="/bin/bash">
-<INLINE>
-# Remove emhttp files so we can re-install.
-rm -rf /usr/local/emhttp/plugins/&name;/* 2>/dev/null
-
-# Remove old 'bundle' files.
-rm -f $(ls /boot/config/plugins/&name;/*.tgz 2>/dev/null | grep -v '&version;')
-</INLINE>
-</FILE>
-
-<!--
 Install the plugin bundle.
 -->
 <FILE Run="/bin/bash">
 <INLINE>
-# Create plugin directory
-mkdir /boot/config/plugins/&name; 2>/dev/null
+bundle="/boot/config/plugins/&name;/&name;-&version;.tgz"
+plugins=/usr/local/emhttp/plugins
 
-# Install the 'bundle'.
-tar -xf /boot/config/plugins/&name;/&name;-&version;.tgz -C /usr/local/emhttp/plugins 2>/dev/null
-</INLINE>
-</FILE>
+# Extract the bundle next to the installed version, which stays until everything else worked.
+new=$(mktemp -d $plugins/.&name;.XXXXXX) || exit 1
+trap 'rm -rf "$new"' EXIT
+if ! tar -xf "$bundle" -C "$new"; then
+  echo "The plugin package could not be extracted, nothing was changed."
+  exit 1
+fi
 
-<FILE Name="/boot/config/plugins/&name;/&name;.cfg">
-<INLINE>
-<![CDATA[
-service="0"
-cachePressure=""
-suspend=""
-shares=""
-include=""
-adaptive="1"
-minDepth=""
-depth=""
-diskIdleTimer=""
-scanTimeoutIdle=""
-scanTimeoutBusy=""
-scanTimeoutStable=""
-minimum=""
-maximum=""
-mulithreaded=""
-ulimit=""
-log="off"
-other=""
-options=""
-]]>
-</INLINE>
-</FILE>
+# Stop a running cache_dirs, it is started again after installation.
+rc=$plugins/&name;/scripts/rc.cachedirs
+if [[ -x $rc ]] &amp;&amp; ! $rc stop; then
+  echo "Folder caching could not be stopped, nothing was changed."
+  exit 1
+fi
 
-<!-- WORKAROUND -->
-<FILE Name="/tmp/start_service" Mode="0770">
-<INLINE>
-#!/bin/bash
-/usr/local/emhttp/plugins/&name;/scripts/rc.cachedirs start
+# Versions before 3 do not restore the cache pressure when they stop. Go back to the default of
+# Linux when it is still theirs, otherwise the new version takes it for the value to restore.
+# xargs splits the options like a shell, but runs nothing in them.
+old_options=/etc/cache_dirs.conf
+if [[ -e $old_options ]]; then
+  pressure=10
+  mapfile -t options &lt; &lt;(xargs printf '%s\n' &lt;$old_options 2>/dev/null)
+  while getopts ":a:p:m:M:c:d:D:e:i:l:FszBbwuvVhqSU:t:W:X:Y:Z:LTP" option "${options[@]}"; do
+    [[ $option == p ]] &amp;&amp; pressure=$OPTARG
+  done
+  [[ $(cat /proc/sys/vm/vfs_cache_pressure) == "$pressure" ]] &amp;&amp; echo 100 >/proc/sys/vm/vfs_cache_pressure
+fi
+
+# Replace the installed version. It is moved away first, so that it can be put back. The trap removes it.
+if [[ -e $plugins/&name; ]] &amp;&amp; ! mv $plugins/&name; "$new/old"; then
+  echo "The installed version could not be replaced. It is unchanged, but folder caching is stopped."
+  exit 1
+fi
+if ! mv "$new/&name;" $plugins/; then
+  echo "The new version could not be installed."
+  if [[ -e $new/old ]]; then
+    if mv "$new/old" $plugins/&name;; then
+      echo "The earlier one is put back, but folder caching is stopped."
+    else
+      trap - EXIT
+      echo "The earlier one is in $new/old"
+    fi
+  fi
+  exit 1
+fi
+
+# Remove old 'bundle' files.
+for file in /boot/config/plugins/&name;/*.tgz; do
+  [[ $file != "$bundle" ]] &amp;&amp; rm -f "$file"
+done
+exit 0
 </INLINE>
 </FILE>
 
 <!-- POST-INSTALL SCRIPT -->
 <FILE Run="/bin/bash">
 <INLINE>
-cfg=&source;.cfg
-if [[ ! -e $cfg ]]; then
-  cfg=/usr/local/emhttp/plugins/&name;/default.cfg
-fi
+# Earlier versions kept the options here, they now come from the settings file.
+rm -f /etc/cache_dirs.conf
 
-# get unRAID key
-getkey(){
-  local mdcmd=/proc/mdstat
-  if [[ -e $mdcmd ]]; then
-    local key=$1
-    grep -Po "^$key=\K.*" $mdcmd
-  fi
-}
-
-# Start service
-enable=$(grep -Po '^service="\K[^"]+' $cfg)
-conf=/etc/cache_dirs.conf
-if [[ $enable -eq 1 ]]; then
-  if [[ ! -e $conf ]]; then
-    grep -Po '^options="\K.*' $cfg|sed -n 'G;s:"\n$::;p' &gt;$conf
-  fi
-  if [[ $(getkey mdState) == STARTED ]]; then
-    at -M -f /tmp/start_service now 2>/dev/null
-  fi
+# Start folder caching if enabled and the array is running. As when the array starts, this does not
+# wait for the disks.
+if grep -q '^mdState=STARTED' /proc/mdstat 2>/dev/null; then
+  /usr/local/emhttp/plugins/&name;/scripts/rc.cachedirs array_start
 fi
-rm -f /tmp/start_service
 
 # Move the old dynamix.cache.dirs.plg to plugin errors so it doesn't get installed again
 old_plugin="/boot/config/plugins/dynamix.cache.dirs.plg"
 if [[ -e $old_plugin ]]; then
+	mkdir -p /boot/config/plugins-error
 	mv $old_plugin /boot/config/plugins-error/dynamix.cache.dirs.plg
 fi
 
@@ -270,11 +281,11 @@ echo " Plugin &name; is installed."
 echo " This plugin requires Dynamix webGui to operate"
 echo " Copyright 2023, Bergware International"
 echo " Copyright 2024-2025, Dan Landon"
-echo " Copyright 2025, Lime Technology"
+echo " Copyright 2025-2026, Lime Technology"
 echo " Version: &version;"
 echo "-----------------------------------------------------------"
-echo " The included cache_dirs script is a third party script"
-echo " Copyright by the respective owner and maintainers"
+echo " The cache_dirs script was written by Joe L. and updated by"
+echo " Alex R. Berg. Version 3 is a rewrite."
 echo "-----------------------------------------------------------"
 echo ""
 </INLINE>
@@ -288,6 +299,7 @@ echo ""
 
 # Remove all plugin files from emhttp.
 rm -rf /usr/local/emhttp/plugins/&name; 2>/dev/null
+rm -f /etc/cache_dirs.conf /var/run/cache_dirs.status
 
 # Remove the cache_dirs 'bundle' so it will be downloaded if re-installed.
 rm -rf /boot/config/plugins/&name;/&name;-&version;.tgz
